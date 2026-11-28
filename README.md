@@ -5,6 +5,8 @@
 第一版已实现核心 API、报价与订单、事务预占、持久任务、链委托/回收适配、隔离签名、费用估算和日志审计。默认关闭签名和广播，当前为测试网验收版本，主网执行尚未开放。
 
 - [运行、API 和实现边界](docs/implementation-v1.md)
+- [系统运行原理与全流程测试指南](docs/testing-guide.md)
+- [主流程 API 接口文档](docs/api-main-flow.md)
 - [设计文档](docs/design-v1.md)
 - [服务说明](services/README.md)
 
