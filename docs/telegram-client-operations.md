@@ -1,0 +1,105 @@
+# Telegram 客户端 V1 运行指南
+
+本实现对应 [telegram-client-v1](telegram-client-v1.md)，使用现有 httpx 直接调用 Telegram Bot API，不增加 aiogram 依赖。逻辑集中在 `handlers.py`，持久化在 `repository.py`，Webhook 和 Worker 分别运行。未实现自动审批；不提供“已付款”按钮，因此也不新增付款声明接口。当前使用测试网人工演练，不引导真实付款。
+
+## 1. 准备配置
+
+通过 BotFather 创建测试 Bot，取得 token；数字 bot ID 是 token 冒号前部分，注册和轮询命令会用 getMe 核对。独立生成 Webhook secret，例如 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。
+
+| 环境变量 | 用途 |
+|---|---|
+| TE_TG_BOT_ID | Bot 的数字 ID，必须正确 |
+| TE_TG_BOT_TOKEN | BotFather 提供的凭据，不可写入源码 |
+| TE_TG_WEBHOOK_SECRET | Webhook 请求鉴别，32–256 位字母数字、下划线或连字符 |
+| TE_TG_WEBHOOK_PUBLIC_URL | 完整 HTTPS URL，例如 https://bot.example.com/telegram/webhook |
+| TE_TG_MODE | webhook（默认）或 polling，不能同时接收 |
+| TE_TG_API_BASE_URL | 客户 API 网关地址；Compose 内固定为 http://api-service:8000 |
+| TE_TG_CREDENTIALS_FILE | JSON 凭据文件路径，只给 Worker 挂载 |
+| TE_TG_DATABASE_URL | Compose 可选的 Bot 专用数据库 DSN；本地进程使用 TE_DATABASE_URL |
+| TE_TG_SUPPORT_USERNAME | 客服账号或说明 |
+| TE_TG_INVITE_TTL_SECONDS | 邀请有效期，默认 900 秒 |
+| TE_TG_SESSION_TTL_SECONDS | 草稿/按钮有效期，默认 900 秒 |
+| TE_TG_ORDER_POLL_SECONDS | 每租户轮询间隔，默认 15 秒，最低 15 秒 |
+| TE_TG_LOG_LEVEL | Worker 日志级别，默认 INFO，DEBUG 可查看幂等回放 |
+| GitHub Actions 变量 DEPLOY_TELEGRAM_ENABLED | CD 是否包含两个 Bot 服务，默认 false；本地启动使用 --profile telegram |
+| TE_APPROVAL_TTL_SECONDS | 后端新订单人工审批窗口，默认 1800 秒 |
+| TE_TOKEN_METADATA | 后端代币目录：symbol、contract_address、decimals；地址必须在 TE_TOKEN_CONTRACTS 中 |
+
+后端网关配置 `TE_API_KEYS={"独立客户密钥":"customer-001"}`，Bot 文件内容：
+
+```json
+{"customer-001":"与网关相同的独立客户密钥"}
+```
+
+保存为 `config/local/telegram-customers.json`，已加入 gitignore。限制文件读取权限，确保容器 UID 10001 可以读取挂载 secret。不要将管理员 Key 放入这个文件。每个客户独立 tenant；禁止多个客户共享一个 tenant。修改凭据文件后后续请求重新读取，网关静态映射改变需要重启网关。
+
+代币目录示例结构：`[{"symbol":"TEST","contract_address":"运营核验的该网络合约地址","decimals":6}]`。没有核验元数据的代币不会出现在菜单中；TRX 固定 6 位。所有显示金额精确转整数，超出精度拒绝，不截断。
+
+## 2. 数据库和部署
+
+先备份数据库，停止旧应用写入，运行 `python -m tronenergy_storage.migrate`，再启动新版本。不要修改已经执行的 001/002 迁移。003 增加订单审批截止时间和资源数量，并创建 `telegram_*` 表；旧订单截止时间回填原报价有效期，过期未审批订单由 rental-worker 转为 EXPIRED，保留审计记录。
+
+Compose 的 Bot 服务不继承后端 `.env` 全部内容，不注入管理员、内部服务、签名 token 或私钥；Webhook 不挂载客户凭据文件。开发默认共享数据库账号，部署前建议建立专用 PostgreSQL 角色，并将 `TE_TG_DATABASE_URL` 指向它。该角色只需连接目标数据库、使用业务 schema，以及 `telegram_*` 表的 SELECT/INSERT/UPDATE/DELETE 和 `telegram_audit_id_seq` 的 USAGE。不得授予 orders/reservations/chain_operations 的写权限。迁移仍由原迁移角色执行。
+
+```bash
+docker compose --env-file .env -f deploy/compose/compose.yaml --profile telegram up -d --build
+```
+
+将 HTTPS 反向代理转发到 `127.0.0.1:8004/telegram/webhook`，保留 `X-Telegram-Bot-Api-Secret-Token` 请求头，限制 body ≤64 KiB，在代理层设置合理请求速率。只有提交 Inbox 成功后才返回 200，DB 故障返回失败供 Telegram 重试。
+
+```bash
+docker compose --env-file .env -f deploy/compose/compose.yaml exec telegram-worker \
+  python -m tronenergy_telegram.cli register-webhook
+```
+
+CD 在 GitHub Actions 变量 `DEPLOY_TELEGRAM_ENABLED=true` 时将 telegram-service、telegram-worker 加入部署集合，先拉取镜像、停应用、运行迁移，再启动应用。服务器 Compose 文件需要同步此版本；CD 不自动复制该文件，也不自动注册 Webhook。数据库和 Redis 必须预先运行。健康检查默认访问容器内 8000 端口，如使用自定义 Compose 端口需同步修改检查地址。
+
+## 3. 邀请客户
+
+```bash
+docker compose --env-file .env -f deploy/compose/compose.yaml exec telegram-worker \
+  python -m tronenergy_telegram.cli invite --tenant customer-001 --user-id 123456789
+```
+
+命令只在操作者终端输出一次性 `/start <token>`。让指定客户在 Bot 私聊发送它，也可私密发送 `https://t.me/<bot用户名>?start=<token>`。数据库只存 token 哈希。省略 --user-id 时，持有邀请者可消费它；建议预绑定。V1 每个 Bot 的一个 tenant 只绑定一个用户。
+
+停用访问：`python -m tronenergy_telegram.cli revoke --user-id 123456789`。不会取消已有订单或中断回收。V1 停用绑定保留占位，换账号需运营审计处理旧绑定及凭据，不提供自动覆盖。
+
+## 4. 客户操作
+
+- `/rent`：选择 Energy / Bandwidth → 地址 → 资源数量 → 租期 → 查看报价 → 确认下单。
+- `/orders`：每页 5 条，查看完整订单、租期、北京时间、交易链接、退款登记；未审批订单可二次确认取消。
+- `/resources`：查看地址激活情况、可用 Energy / Bandwidth。
+- `/estimate`：选择资产 → 发送地址 → 接收地址 → 人类金额；按单签名估算，不发送交易。
+- `/cancel`：退出输入草稿，不取消订单。`/help` 显示客服。
+
+创建订单仍是 PENDING_APPROVAL；运营按已有管理员 API 流程核实、批准。审批窗口内锁价但不预占库存。只有 ACTIVE 才提示到账。超时订单不自动重新下单或加价；如果客户在线下进行了付款，运营单独核实处理。
+
+## 5. 开发长轮询
+
+设 `TE_TG_MODE=polling`，停止 Webhook 接收器；保持 Worker 运行。在具备 Bot token 的同一环境中：
+
+```bash
+python -m tronenergy_telegram.cli delete-webhook
+python -m tronenergy_telegram.cli poll
+```
+
+Compose 可用 `docker compose ... run --rm --no-deps telegram-worker python -m tronenergy_telegram.cli poll` 启动额外的前台接收进程。每 Bot 仅一个 poller，数据库 advisory lock 阻止重复接收实例。offset 仅在持久化后推进，重启重复投递通过 Inbox 主键去重。本地 Telegram 专用配置从进程环境读取，不自动加载 .env；Compose 已显式注入变量。
+
+## 6. 恢复、通知和观测
+
+用户动作使用 PostgreSQL 会话 advisory lock 串行；事务不跨网络调用。会话版本拒绝陈旧写入，持久 operation_id 保护外部 POST。进程死亡释放锁，后继 Worker 读取原动作并沿用原幂等键；不依赖 Redis 保存会话。UNKNOWN 请求会阻塞该用户后续输入直至恢复，避免误认为失败而再下单。数据库断连时会话版本与 API 幂等共同防重。
+
+通知通过 Outbox 发送。发送成功但保存 message_id 前崩溃可能重复消息；消息重复不重复下单。V1 采用发送新消息，不编辑旧消息；旧按钮通过会话版本失效。429 遵守 retry_after；403 标记不可达，停止该用户通知。其他发送错误最多重试 10 次后进入 BLOCKED，运营检查后可重置通知任务，但不要重置业务动作或幂等键。
+
+每租户每轮查询一笔订单，轮转分摊请求量；订单多时单笔通知延迟随数量增加。人工退款未完成的终态继续跟踪。长租在轮询捕获到距到期 5 分钟内时提醒；短租不提醒，繁忙租户可能错过提醒，订单回收不受影响。
+
+`python -m tronenergy_telegram.cli status` 查看待处理更新、UNKNOWN 动作和通知状态；`cleanup` 清理完成超过 7 天的 Inbox、过期邀请及可安全清除的回调。动作、跟踪、通知与审计按运营数据保留策略归档。常规日志不含消息正文、邀请、API Key 或 Bot token；可用错误码、update_id、operation_id、request_id 定位。
+
+`/health/live` 是存活，`/health/ready` 只验证数据库；不代表 Telegram 出口、网关、RPC 或资源池可用。外部可用性应结合 status、重试日志及只读验收监控。
+
+## 7. 验收
+
+安装依赖后执行 `python -m pytest -q`。设置 `TE_TEST_DATABASE_URL` 可运行隔离 schema 的 PostgreSQL 集成测试，覆盖邀请、Webhook 重投、按钮隔离、重复确认、未知结果重试、审批窗口、429/403。
+
+部署验收依次检查：邀请绑定 → /resources → TRX/白名单代币估算 → 两类资源下单 → 人工审批 → ACTIVE → 到期回收 → COMPLETED → 消息通知。真实 Telegram 和测试链验收需要运营配置 token、HTTPS 和已激活测试地址；本地自动测试不会发送真实 Telegram 消息或广播链上交易。

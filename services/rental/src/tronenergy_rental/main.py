@@ -55,6 +55,9 @@ def quote(data: QuoteInput, user=Depends(identity), idempotency_key: str = Heade
     cfg = settings()
     if data.duration_seconds not in cfg.duration_options:
         raise Error("INVALID_DURATION", "unsupported rental duration", 422)
+    replay = replay_result(user[0], "quotes", idempotency_key, data.model_dump())
+    if replay is not None:
+        return replay
     estimate = chain("POST", "quote", data.model_dump())
     if estimate["stake_sun"] > cfg.max_stake_sun:
         raise Error("ORDER_LIMIT", "resource amount exceeds pool policy", 422)
@@ -95,6 +98,9 @@ def quote(data: QuoteInput, user=Depends(identity), idempotency_key: str = Heade
 
 @app.post("/v1/orders", status_code=202)
 def create(data: OrderInput, user=Depends(identity), idempotency_key: str = Header(default="")):
+    replay = replay_result(user[0], "orders", idempotency_key, data.model_dump())
+    if replay is not None:
+        return replay
     account = chain("GET", "accounts/" + data.receiver_address)["account"]
     if not account.get("address") or account.get("type") == "Contract":
         raise Error("INVALID_RECEIVER", "receiver must be an activated external account", 422)
@@ -305,3 +311,30 @@ def result(oid: str, action: str):
     observation = chain("GET", "observe/" + oid + ":" + action)
     apply_result(oid, action, observation)
     return {"status": "accepted"}
+
+
+def replay_result(tenant, route, key, body):
+    # Fast recovery before RPC. The write path still serializes competing first requests.
+    with transaction() as conn:
+        exists = one(
+            conn,
+            "SELECT 1 FROM idempotency_keys WHERE tenant_id=%s AND route=%s AND key=%s",
+            (tenant, route, key),
+        )
+        if exists:
+            return idem(conn, tenant, route, key, body, lambda: None)
+    return None
+
+
+@app.get("/v1/catalog")
+def catalog(user=Depends(identity)):
+    cfg = settings()
+    return {
+        "network": cfg.network,
+        "duration_options": cfg.duration_options,
+        "min_target_units": 1,
+        "max_target_units": 9_000_000_000_000_000,
+        "approval_ttl_seconds": cfg.approval_ttl_seconds,
+        "tokens": cfg.token_metadata,
+        "manual_approval": True,
+    }

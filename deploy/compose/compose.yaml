@@ -15,7 +15,41 @@ x-app: &app
     migrate:
       condition: service_completed_successfully
 
+x-telegram: &telegram
+  image: ${TE_IMAGE:-tronenergy:local}
+  build:
+    context: ../..
+    dockerfile: deploy/containers/Dockerfile
+  profiles: [telegram]
+  restart: unless-stopped
+  # Intentionally no shared env_file: no admin/internal/signing secrets in the bot.
+  environment: &telegram-env
+    TE_DATABASE_URL: ${TE_TG_DATABASE_URL:-postgresql://tronenergy:${POSTGRES_PASSWORD}@postgres:5432/tronenergy}
+    TE_TG_BOT_ID: ${TE_TG_BOT_ID:-1}
+    TE_TG_BOT_TOKEN: ${TE_TG_BOT_TOKEN:-}
+    TE_TG_WEBHOOK_SECRET: ${TE_TG_WEBHOOK_SECRET:-}
+    TE_TG_WEBHOOK_PUBLIC_URL: ${TE_TG_WEBHOOK_PUBLIC_URL:-}
+    TE_TG_MODE: ${TE_TG_MODE:-webhook}
+    TE_TG_LOG_LEVEL: ${TE_TG_LOG_LEVEL:-INFO}
+    TE_TG_API_BASE_URL: http://api-service:8000
+    TE_TG_CREDENTIALS_FILE: /run/secrets/telegram_customers
+    TE_TG_SUPPORT_USERNAME: ${TE_TG_SUPPORT_USERNAME:-请联系邀请您的运营人员}
+    TE_TG_ORDER_POLL_SECONDS: ${TE_TG_ORDER_POLL_SECONDS:-15}
+    TE_TG_SESSION_TTL_SECONDS: ${TE_TG_SESSION_TTL_SECONDS:-900}
+    TE_TG_INVITE_TTL_SECONDS: ${TE_TG_INVITE_TTL_SECONDS:-900}
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
 services:
+  telegram-service:
+    <<: *telegram
+    command: ["uvicorn", "tronenergy_telegram.main:app", "--host", "0.0.0.0", "--port", "8004"]
+    ports: ["127.0.0.1:8004:8004"]
+  telegram-worker:
+    <<: *telegram
+    command: ["python", "-m", "tronenergy_telegram.worker"]
+    secrets: [telegram_customers]
   postgres:
     image: postgres:17
     environment:
@@ -72,5 +106,7 @@ volumes:
   redis-data:
 
 secrets:
+  telegram_customers:
+    file: ../../config/local/telegram-customers.json
   tron_testnet_key:
     file: ../../config/local/signer.key

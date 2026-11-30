@@ -1,0 +1,310 @@
+from datetime import datetime, timedelta, timezone
+
+from tronenergy_domain.models import now
+from tronenergy_storage.db import one, transaction
+from tronpy.keys import is_base58check_address
+
+from .api_client import RemoteError, action, amount_units, api, trx
+from .repository import bind, callback_action, finish, session
+from .settings import settings
+
+MENU = [
+    ("租赁资源", "rent"),
+    ("我的订单", "orders:0"),
+    ("查询资源", "resources"),
+    ("费用估算", "estimate"),
+    ("帮助 / 客服", "help"),
+]
+STATES = {
+    "PENDING_APPROVAL": "待人工确认，尚未分配资源",
+    "RESERVED": "资源已预占，正在交付",
+    "DELEGATING": "正在交付",
+    "ACTIVE": "资源已到账，租赁中",
+    "RECLAIMING": "租期结束，正在回收",
+    "COMPLETED": "已完成",
+    "RECONCILING": "正在核验链上结果，请勿重复下单",
+    "FAILED": "交付失败，请联系客服",
+    "CANCELLED": "已取消",
+    "EXPIRED": "审批超时，请联系客服核实",
+}
+ERRORS = {
+    "QUOTE_EXPIRED": "报价已过期，请重新报价并确认",
+    "APPROVAL_EXPIRED": "审批时间已过，请联系客服",
+    "UNTRACKED_DELEGATION": "该地址已有委托需要核验，请联系客服",
+    "INVALID_RECEIVER": "接收地址必须是已激活的普通账户",
+    "SIMULATION_FAILED": "转账模拟失败，请检查余额和地址",
+    "INVALID_STATE": "订单状态已变化，请刷新详情",
+    "ORDER_LIMIT": "数量超过当前可接受范围",
+    "CUSTOMER_DISABLED": "客户凭据未配置或已停用，请联系客服",
+}
+
+
+def local_time(value):
+    if not value:
+        return "—"
+    return (
+        datetime.fromisoformat(str(value))
+        .astimezone(timezone(timedelta(hours=8)))
+        .strftime("%Y-%m-%d %H:%M:%S 北京时间")
+    )
+
+
+def order_text(order, network):
+    lines = [
+        f"订单：{order['id']}",
+        STATES.get(order["status"], order["status"]),
+        f"资源：{order['resource_type']} · {order['target_units']:,}",
+        f"接收地址：{order['receiver']}",
+        f"租期：{order['duration_seconds']} 秒",
+        f"租金：{trx(order['price_sun'])} TRX",
+        f"审批截止：{local_time(order.get('approval_expires_at'))}",
+        f"交付时间：{local_time(order.get('delivered_at'))}",
+        f"到期时间：{local_time(order.get('expires_at'))}",
+        f"退款登记：{order.get('refund_status') or '无'}",
+    ]
+    host = {"nile": "nile.tronscan.org", "shasta": "shasta.tronscan.org", "mainnet": "tronscan.org"}[network]
+    for tx in order.get("transactions", []):
+        if tx.get("txid"):
+            lines.append(f"{tx['action']}：https://{host}/#/transaction/{tx['txid']}")
+    return "\n".join(lines)
+
+
+def address(value):
+    if not is_base58check_address(value):
+        raise ValueError("地址格式不正确，请输入完整 TRON 地址")
+    return value
+
+
+def handle(update):
+    current = session(update["user_id"])
+    draft = dict(current["draft"])
+    # Unknown writes must recover even if the interactive session expires meanwhile.
+    op = f"tg:{settings().bot_id}:{update['update_id']}"
+    with transaction() as conn:
+        pending = one(conn, "SELECT 1 FROM telegram_actions WHERE operation_id LIKE %s", (op + ":%",))
+    if current["expires_at"] <= now() and not pending:
+        draft = {}
+    text = update["payload"].get("text", "").strip()
+    command = callback_action(update, current, bool(pending)) if "callback" in update["payload"] else text
+    if text.startswith("/start "):
+        if not bind(update["user_id"], update["chat_id"], text.split(maxsplit=1)[1]):
+            finish(update, current, {}, "邀请无效、已使用或已过期，请联系运营。")
+            return
+        command = "/start"
+    with transaction() as conn:
+        binding = one(
+            conn,
+            "SELECT * FROM telegram_bindings WHERE bot_id=%s AND user_id=%s AND active",
+            (settings().bot_id, update["user_id"]),
+        )
+    if not binding:
+        finish(
+            update,
+            current,
+            {},
+            "请先使用运营提供的一次性邀请链接绑定账户。\n客服：" + settings().support_username,
+        )
+        return
+    catalog = api(binding["tenant_id"], "GET", "/v1/catalog")
+    banner = f"网络：{catalog['network']}\n" + (
+        "测试网演练，无真实收费\n" if catalog["network"] != "mainnet" else ""
+    )
+
+    def done(message, buttons=(), order_id=None):
+        finish(update, current, draft, banner + message, buttons, order_id)
+
+    def request(method, path, body=None, suffix="read"):
+        if method == "POST":
+            return action(binding, op + ":" + suffix, method, path, body)
+        return api(binding["tenant_id"], method, path)
+
+    try:
+        if command in ("/start", "/help", "help", "/cancel"):
+            draft = {}
+            done(
+                "欢迎使用 TronEnergy。下单后由运营人工核实审批。\n/cancel 只退出当前输入，不取消订单。\n客服："
+                + settings().support_username,
+                MENU,
+            )
+        elif command in ("/rent", "rent"):
+            draft = {"state": "resource"}
+            done(
+                "开始新租赁（替换未提交草稿）。请选择资源。",
+                [("Energy", "resource:ENERGY"), ("Bandwidth", "resource:BANDWIDTH")],
+            )
+        elif command.startswith("resource:") and draft.get("state") == "resource":
+            draft = {"state": "address", "resource_type": command.split(":")[1]}
+            done("请输入接收资源的完整 TRON 地址。")
+        elif command in ("/resources", "resources"):
+            draft = {"state": "resources"}
+            done("请输入要查询的 TRON 地址。")
+        elif command in ("/estimate", "estimate"):
+            draft = {"state": "token"}
+            done(
+                "请选择转账资产。估算不会发送交易。",
+                [("TRX", "token:TRX")]
+                + [(t["symbol"], "token:" + str(i)) for i, t in enumerate(catalog["tokens"])],
+            )
+        elif command.startswith("token:") and draft.get("state") == "token":
+            choice = command.split(":")[1]
+            token = {"symbol": "TRX", "decimals": 6} if choice == "TRX" else catalog["tokens"][int(choice)]
+            draft = {"state": "sender", "token": token}
+            done("请输入发送方 TRON 地址。")
+        elif command in ("/orders",) or command.startswith("orders:"):
+            offset = int(command.split(":")[1]) if ":" in command else 0
+            rows = request("GET", f"/v1/orders?limit=5&offset={offset}")
+            draft = {}
+            buttons = [
+                (f"{r['id'][:8]} · {STATES.get(r['status'], r['status'])}", "order:" + r["id"]) for r in rows
+            ]
+            if offset:
+                buttons.append(("上一页", f"orders:{max(0, offset - 5)}"))
+            if len(rows) == 5 and offset < 10000:
+                buttons.append(("下一页", f"orders:{offset + 5}"))
+            done("我的订单（每页 5 条）：" if rows else "暂无订单。", buttons + [("首页", "help")])
+        elif command.startswith(("order:", "cancel_order:", "confirm_cancel:", "again:")):
+            kind, oid = command.split(":", 1)
+            order = request("GET", "/v1/orders/" + oid)
+            if kind == "cancel_order":
+                done(
+                    "确定取消这笔尚未审批的订单？\n" + oid,
+                    [("确认取消", "confirm_cancel:" + oid), ("返回详情", "order:" + oid)],
+                )
+            elif kind == "again":
+                draft = {
+                    "state": "duration",
+                    "receiver_address": order["receiver"],
+                    "target_units": order["target_units"],
+                    "resource_type": order["resource_type"],
+                }
+                done(
+                    "请选择租期，随后重新报价。",
+                    [(f"{d} 秒", f"duration:{d}") for d in catalog["duration_options"]],
+                )
+            else:
+                if kind == "confirm_cancel":
+                    request(
+                        "POST",
+                        f"/v1/orders/{oid}/cancel",
+                        {"reason": "customer cancelled via Telegram"},
+                        "cancel",
+                    )
+                    order = request("GET", "/v1/orders/" + oid)
+                draft = {}
+                buttons = [("刷新", "order:" + oid), ("再租一单", "again:" + oid)]
+                if order["status"] == "PENDING_APPROVAL":
+                    buttons.append(("取消订单", "cancel_order:" + oid))
+                done(order_text(order, catalog["network"]), buttons, oid)
+        elif command.startswith("duration:") and draft.get("state") == "duration":
+            duration = int(command.split(":")[1])
+            if duration not in catalog["duration_options"]:
+                raise ValueError("租期已更新，请重新选择")
+            quote = request(
+                "POST",
+                "/v1/quotes",
+                {
+                    "resource_type": draft["resource_type"],
+                    "target_units": draft["target_units"],
+                    "duration_seconds": duration,
+                },
+                "quote",
+            )
+            draft.update(state="review", duration_seconds=duration, quote=quote)
+            done(
+                f"请确认租赁\n资源：{draft['resource_type']}\n数量：{draft['target_units']:,}\n接收地址：{draft['receiver_address']}\n租期：{duration} 秒（交付后开始）\n租金：{trx(quote['price_sun'])} TRX\n报价截止：{local_time(quote['expires_at'])}\n下单后等待人工核实与资源分配；锁价不代表预占库存。",
+                [("确认下单", "submit"), ("修改地址", "edit_address"), ("重新报价", "requote")],
+            )
+        elif command == "edit_address" and draft.get("state") == "review":
+            draft["state"] = "address"
+            draft.pop("quote", None)
+            done("请输入新的接收地址。")
+        elif command == "requote" and draft.get("state") == "review":
+            draft["state"] = "duration"
+            done(
+                "请选择租期，获取新报价。",
+                [(f"{d} 秒", f"duration:{d}") for d in catalog["duration_options"]],
+            )
+        elif command == "submit" and draft.get("state") == "review":
+            # Server checks quote TTL on first attempt; replay must work after TTL expires.
+            result = request(
+                "POST",
+                "/v1/orders",
+                {"quote_id": draft["quote"]["quote_id"], "receiver_address": draft["receiver_address"]},
+                "create",
+            )
+            oid = result["order_id"]
+            draft = {}
+            done(
+                "订单已创建，待人工确认。\n订单：" + oid + "\n请联系运营核实。此客户端不收款、不自动审批。",
+                [("查看订单", "order:" + oid)],
+                oid,
+            )
+        elif draft.get("state") in ("address", "resources", "sender", "receiver") and not command.startswith(
+            "/"
+        ):
+            value = address(text)
+            state = draft["state"]
+            if state == "resources":
+                result = request("GET", f"/v1/accounts/{value}/resources")
+                r = result["resources"]
+                energy = max(0, r.get("EnergyLimit", 0) - r.get("EnergyUsed", 0))
+                net = max(0, r.get("NetLimit", 0) - r.get("NetUsed", 0)) + max(
+                    0, r.get("freeNetLimit", 0) - r.get("freeNetUsed", 0)
+                )
+                draft = {}
+                done(
+                    f"地址：{value}\n已激活：{'是' if result['account'].get('address') else '否'}\n可用 Energy：{energy:,}\n可用 Bandwidth：{net:,}\n查询时间：{local_time(result['observed_at'])}",
+                    MENU,
+                )
+            elif state == "address":
+                account = request("GET", f"/v1/accounts/{value}/resources")["account"]
+                if not account.get("address") or account.get("type") == "Contract":
+                    raise ValueError("接收地址必须是已激活的普通账户")
+                draft.update(state="units", receiver_address=value)
+                done("请输入需要租赁的资源数量（正整数，单位为 Energy / Bandwidth）。")
+            elif state == "sender":
+                draft.update(state="receiver", sender=value)
+                done("请输入转账接收方地址。")
+            else:
+                draft.update(state="amount", receiver=value)
+                done(
+                    f"请输入 {draft['token']['symbol']} 金额，最多 {draft['token']['decimals']} 位小数。按单签名估算。"
+                )
+        elif draft.get("state") == "units":
+            if (
+                not text.isascii()
+                or not text.isdecimal()
+                or not catalog["min_target_units"] <= int(text) <= catalog["max_target_units"]
+            ):
+                raise ValueError("请输入允许范围内的正整数")
+            draft.update(state="duration", target_units=int(text))
+            done("请选择租期。", [(f"{d} 秒", f"duration:{d}") for d in catalog["duration_options"]])
+        elif draft.get("state") == "amount":
+            token = draft["token"]
+            body = {
+                "kind": "TRC20" if token.get("contract_address") else "TRX",
+                "sender": draft["sender"],
+                "receiver": draft["receiver"],
+                "amount": amount_units(text, token["decimals"]),
+                "signatures": 1,
+            }
+            if token.get("contract_address"):
+                body["contract_address"] = token["contract_address"]
+            result = request("POST", "/v1/estimates/transfers", body, "estimate")
+            draft = {}
+            done(
+                f"预计网络费：{trx(result['estimated_network_fee_sun'])} TRX\n保守上限：{trx(result['conservative_upper_sun'])} TRX\nEnergy：{result['energy']}\nBandwidth：{result['bandwidth']}\n估算时间：{local_time(result['observed_at'])}\n不含转账本金、租金；未发送交易，实际费用以链上结果为准。",
+                MENU,
+            )
+        else:
+            done("输入或按钮已失效，请使用 /start 打开菜单，或 /cancel 退出当前输入。", MENU)
+    except ValueError as exc:
+        done(str(exc))
+    except RemoteError as exc:
+        if exc.retryable:
+            raise
+        done(
+            ERRORS.get(exc.code, "暂时无法完成此操作，请联系客服。")
+            + f"\n错误码：{exc.code}\n支持编号：{exc.request_id or op}",
+            [("查看订单", "orders:0"), ("重新租赁", "rent")],
+        )

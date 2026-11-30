@@ -24,8 +24,8 @@ def seed():
                         price_sun,price_version,expires_at) VALUES ('q','t','ENERGY',1,2000000,3600,1,'1',now())""")
         conn.execute(
             """INSERT INTO orders(id,tenant_id,quote_id,receiver,resource_type,stake_sun,pool_id,
-                        duration_seconds,price_sun,status) VALUES ('o','t','q',%s,'ENERGY',2000000,'p',
-                        3600,1,'RESERVED')""",
+                        duration_seconds,price_sun,approval_expires_at,target_units,status) VALUES ('o','t','q',%s,'ENERGY',2000000,'p',
+                        3600,1,now()+interval '30 minutes',1,'RESERVED')""",
             (RECEIVER,),
         )
 
