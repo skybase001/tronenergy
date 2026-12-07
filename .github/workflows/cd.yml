@@ -25,6 +25,7 @@ jobs:
           DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
           DEPLOY_COMPOSE_FILE: ${{ vars.DEPLOY_COMPOSE_FILE }}
           DEPLOY_ENV_FILE: ${{ vars.DEPLOY_ENV_FILE }}
+          DEPLOY_TELEGRAM_ENABLED: ${{ vars.DEPLOY_TELEGRAM_ENABLED || 'false' }}
           DEPLOY_IMAGE: crpi-9jwlonaugv9hai08.cn-guangzhou.personal.cr.aliyuncs.com/snake-2001/tronenergy:sha-${{ github.sha }}
           SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
@@ -56,6 +57,7 @@ jobs:
           [[ "$DEPLOY_COMPOSE_FILE" =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo '::error::Use an absolute Compose path without spaces.'; exit 1; }
           DEPLOY_ENV_FILE="${DEPLOY_ENV_FILE:-$(dirname "$DEPLOY_COMPOSE_FILE")/.env}"
           [[ "$DEPLOY_ENV_FILE" =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo '::error::Use an absolute environment file path without spaces.'; exit 1; }
+          [[ "$DEPLOY_TELEGRAM_ENABLED" == true || "$DEPLOY_TELEGRAM_ENABLED" == false ]] || exit 1
           ssh_dir="$(mktemp -d)"
           trap 'rm -rf "$ssh_dir"' EXIT
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
@@ -100,15 +102,19 @@ jobs:
           unset REGISTRY_PASSWORD
           compose=(docker compose --env-file "$env_file" -f "$compose_file")
           apps=(api-service rental-service rental-worker chain-service signer-service observer-worker)
+          if [[ "$4" == true ]]; then
+            compose+=(--profile telegram)
+            apps+=(telegram-service telegram-worker)
+          fi
           "${compose[@]}" config --quiet
           # Pull before stopping the running release.
-          #"${compose[@]}" pull migrate "${apps[@]}"
+          "${compose[@]}" pull migrate "${apps[@]}"
           # Stop old writers before running migrations.
-          #"${compose[@]}" stop -t 60 "${apps[@]}"
-          #"${compose[@]}" run --rm --no-deps -T migrate
+          "${compose[@]}" stop -t 60 "${apps[@]}"
+          "${compose[@]}" run --rm --no-deps -T migrate
           "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 "${apps[@]}"
           "${compose[@]}" ps "${apps[@]}"
-          "${compose[@]}" exec -T api-service python -c 'import urllib.request; urllib.request.urlopen("http://0.0.0.0:18000/health/ready", timeout=10)'
+          "${compose[@]}" exec -T api-service python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=10)'
           REMOTE
           } | ssh -F "$ssh_dir/config" deployment \
-            "bash -se -- '$DEPLOY_COMPOSE_FILE' '$DEPLOY_ENV_FILE' '$DEPLOY_IMAGE'"
+            "bash -se -- '$DEPLOY_COMPOSE_FILE' '$DEPLOY_ENV_FILE' '$DEPLOY_IMAGE' '$DEPLOY_TELEGRAM_ENABLED'"

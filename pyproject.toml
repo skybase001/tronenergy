@@ -18,9 +18,10 @@ dependencies = [
 dev = ["pytest>=8,<10", "pytest-cov>=6,<8", "ruff>=0.9,<1"]
 
 [tool.setuptools]
-packages = ["tronenergy_api", "tronenergy_rental", "tronenergy_chain", "tronenergy_signer", "tronenergy_observer", "tronenergy_domain", "tronenergy_storage", "tronenergy_observability"]
+packages = ["tronenergy_telegram", "tronenergy_api", "tronenergy_rental", "tronenergy_chain", "tronenergy_signer", "tronenergy_observer", "tronenergy_domain", "tronenergy_storage", "tronenergy_observability"]
 
 [tool.setuptools.package-dir]
+tronenergy_telegram = "services/telegram/src/tronenergy_telegram"
 tronenergy_api = "services/api/src/tronenergy_api"
 tronenergy_rental = "services/rental/src/tronenergy_rental"
 tronenergy_chain = "services/chain/src/tronenergy_chain"

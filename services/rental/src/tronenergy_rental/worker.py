@@ -73,8 +73,12 @@ def tick(owner):
             finish(task, "PENDING")
         return True
     except Exception as exc:
-        log.warning("task_retry", extra={"order_id": task["order_id"], "error_type": type(exc).__name__})
-        finish(task, "BLOCKED" if task["attempts"] >= 10 else "PENDING", type(exc).__name__)
+        code = getattr(exc, "code", type(exc).__name__)
+        log.warning(
+            "task_retry",
+            extra={"order_id": task["order_id"], "error_type": type(exc).__name__, "error_code": code},
+        )
+        finish(task, "BLOCKED" if task["attempts"] >= 10 else "PENDING", code)
         return True
 
 

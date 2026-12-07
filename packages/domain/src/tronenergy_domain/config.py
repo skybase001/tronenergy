@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     duration_options: list[int] = [3600, 86400]
     price_per_million_unit_hour_sun: int = 1_000_000
     quote_ttl_seconds: int = 30
+    approval_ttl_seconds: int = 1800
+    # Operator-verified metadata; only contracts also in token_contracts are exposed.
+    token_metadata: list[dict] = []
     snapshot_ttl_seconds: int = 15
     rpc_timeout: float = 10
     poll_seconds: float = 3
@@ -44,6 +47,15 @@ class Settings(BaseSettings):
             raise ValueError("price and quote TTL must be positive")
         if not self.duration_options or any(x <= 0 for x in self.duration_options):
             raise ValueError("duration options must be positive")
+        if self.approval_ttl_seconds <= 0:
+            raise ValueError("approval TTL must be positive")
+        for token in self.token_metadata:
+            if not isinstance(token.get("symbol"), str) or not token["symbol"]:
+                raise ValueError("token symbol required")
+            if type(token.get("decimals")) is not int or not 0 <= token["decimals"] <= 36:
+                raise ValueError("token decimals must be between 0 and 36")
+            if token.get("contract_address") not in self.token_contracts:
+                raise ValueError("token metadata contract must be allowlisted")
         return self
 
 

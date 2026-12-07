@@ -12,6 +12,7 @@ Variables：
 - BASTION_HOST、BASTION_USER、BASTION_PORT（默认 22）。
 - DEPLOY_COMPOSE_FILE：服务器上 Compose 文件的绝对路径。
 - DEPLOY_ENV_FILE：服务器上环境文件绝对路径；未设置时使用 Compose 文件同目录的 .env。按仓库布局部署时，应明确设为仓库根目录的 .env。
+- DEPLOY_TELEGRAM_ENABLED：默认 false；设置 true 后部署额外的 telegram-service / telegram-worker。需先同步新 Compose、配置 Bot 凭据文件和 HTTPS，详见 [Telegram 运行指南](telegram-client-operations.md)。
 
 Secrets：
 
@@ -31,10 +32,10 @@ CD 不上传 Compose、环境文件或私钥，也不修改签名与广播开关
 
 1. 校验配置与 SSH 主机密钥，经堡垒机连接目标服务器。
 2. 临时登录阿里云仓库并拉取本次提交镜像。
-3. 启动/检查 PostgreSQL 和 Redis。
-4. 停止六个旧应用进程，等待最多 60 秒。
+3. PostgreSQL 和 Redis 须由部署前的基础设施步骤启动，CD 不重启它们。
+4. 停止六个旧应用进程（启用 Telegram 时共八个），等待最多 60 秒。
 5. 使用新镜像运行一次数据库迁移；失败立即终止，应用保持停止。
-6. 使用新镜像启动六个应用进程，不本地构建，不重复启动迁移容器。
+6. 使用新镜像启动应用进程，不本地构建，不重复启动迁移容器。不会自动注册 Telegram Webhook。
 7. 检查容器运行状态和 API 数据库就绪接口。
 
 部署存在短暂停机；不删除数据库卷，不执行自动回滚。迁移失败时先检查日志和数据库状态，不能直接启动旧版本假定兼容。Worker 的运行状态检查不代表链上履约成功，仍需监控任务积压和对账。

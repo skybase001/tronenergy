@@ -23,6 +23,9 @@ class JsonFormatter(logging.Formatter):
             "txid",
             "duration_ms",
             "error_type",
+            "error_code",
+            "bot_id",
+            "update_id",
             "status_code",
             "state",
         ):
@@ -36,3 +39,4 @@ def configure(level="INFO"):
     handler.setFormatter(JsonFormatter())
     logging.basicConfig(level=level, handlers=[handler], force=True)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)

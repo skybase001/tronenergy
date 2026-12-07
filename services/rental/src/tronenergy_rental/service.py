@@ -5,6 +5,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 from psycopg.types.json import Jsonb
+from tronenergy_domain.config import settings
 from tronenergy_domain.models import Error, now
 from tronenergy_storage.db import audit, one, transaction
 
@@ -70,7 +71,7 @@ def create_order(conn, tenant, data):
     oid = identifier()
     conn.execute(
         """INSERT INTO orders(id,tenant_id,quote_id,receiver,resource_type,stake_sun,
-                    duration_seconds,price_sun,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'PENDING_APPROVAL')""",
+                    duration_seconds,price_sun,approval_expires_at,target_units,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PENDING_APPROVAL')""",
         (
             oid,
             tenant,
@@ -80,6 +81,8 @@ def create_order(conn, tenant, data):
             quote["stake_sun"],
             quote["duration_seconds"],
             quote["price_sun"],
+            now() + timedelta(seconds=settings().approval_ttl_seconds),
+            quote["target_units"],
         ),
     )
     audit(conn, tenant, "CREATE_ORDER", oid)
@@ -90,9 +93,8 @@ def approve(conn, oid, actor, data, snapshots):
     order = order_for(conn, oid)
     if order["status"] != "PENDING_APPROVAL":
         raise Error("INVALID_STATE", "order cannot be approved")
-    quote = one(conn, "SELECT * FROM quotes WHERE id=%s", (order["quote_id"],))
-    if quote["expires_at"] <= now():
-        raise Error("QUOTE_EXPIRED", "cancel and create an order with a new accepted quote")
+    if order["approval_expires_at"] <= now():
+        raise Error("APPROVAL_EXPIRED", "manual approval window expired")
     # Lock candidates in a stable order. RPC snapshots were fetched before entering the transaction.
     for snap in sorted(snapshots, key=lambda x: x["pool_id"]):
         pool = one(conn, "SELECT * FROM pools WHERE id=%s FOR UPDATE", (snap["pool_id"],))
@@ -100,8 +102,6 @@ def approve(conn, oid, actor, data, snapshots):
             continue
         if pool["address"] == order["receiver"]:
             continue
-        from tronenergy_domain.config import settings
-
         if (now() - snap["observed_at"]).total_seconds() > settings().snapshot_ttl_seconds:
             continue
         # Conservative: subtract HELD only. COMMITTED delegations are already reflected at head.
@@ -148,6 +148,11 @@ def cancel(conn, oid, tenant, reason):
 
 def schedule_due():
     with transaction() as conn:
+        expired = conn.execute(
+            "SELECT * FROM orders WHERE status='PENDING_APPROVAL' AND approval_expires_at<=now() FOR UPDATE SKIP LOCKED LIMIT 50"
+        ).fetchall()
+        for order in expired:
+            transition(conn, order, "EXPIRED", "scheduler")
         rows = conn.execute("""SELECT * FROM orders WHERE status='ACTIVE' AND expires_at<=now()
                                ORDER BY expires_at FOR UPDATE SKIP LOCKED LIMIT 50""").fetchall()
         for order in rows:

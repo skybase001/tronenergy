@@ -28,4 +28,9 @@ def migrate():
 
 
 if __name__ == "__main__":
-    migrate()
+    from tronenergy_storage.db import pool
+
+    try:
+        migrate()
+    finally:
+        pool().close()

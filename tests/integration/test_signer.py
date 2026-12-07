@@ -68,8 +68,8 @@ def test_signer_signs_only_persisted_authorized_operation(database, monkeypatch,
         conn.execute("""INSERT INTO quotes VALUES ('q','t','ENERGY',1,1000000,3600,1,'1',now(),now())""")
         conn.execute(
             """INSERT INTO orders(id,tenant_id,quote_id,receiver,resource_type,stake_sun,pool_id,
-                        duration_seconds,price_sun,status) VALUES ('o','t','q',%s,'ENERGY',1000000,'pool',
-                        3600,1,'RESERVED')""",
+                        duration_seconds,price_sun,approval_expires_at,target_units,status) VALUES ('o','t','q',%s,'ENERGY',1000000,'pool',
+                        3600,1,now()+interval '30 minutes',1,'RESERVED')""",
             (receiver,),
         )
         conn.execute(
