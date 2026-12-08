@@ -24,6 +24,8 @@ class JsonFormatter(logging.Formatter):
             "duration_ms",
             "error_type",
             "error_code",
+            "rpc_method",
+            "error_reason",
             "bot_id",
             "update_id",
             "status_code",
