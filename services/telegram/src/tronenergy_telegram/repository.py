@@ -158,22 +158,27 @@ def notify(conn, user, chat, text, buttons=(), version=0, notification_id=None):
     if not inserted:
         return
     keyboard = []
-    for label, action in buttons:
-        token = secrets.token_urlsafe(18)
-        conn.execute(
-            "INSERT INTO telegram_callbacks VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
-            (
-                digest(token),
-                settings().bot_id,
-                user,
-                chat,
-                nid,
-                version,
-                action,
-                now() + timedelta(seconds=settings().session_ttl_seconds),
-            ),
-        )
-        keyboard.append([{"text": label, "callback_data": token}])
+    for item in buttons:
+        # Existing flat button pairs retain one button per row; menus can group rows.
+        row = [item] if isinstance(item[0], str) else item
+        keyboard_row = []
+        for label, action in row:
+            token = secrets.token_urlsafe(18)
+            conn.execute(
+                "INSERT INTO telegram_callbacks VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    digest(token),
+                    settings().bot_id,
+                    user,
+                    chat,
+                    nid,
+                    version,
+                    action,
+                    now() + timedelta(seconds=settings().session_ttl_seconds),
+                ),
+            )
+            keyboard_row.append({"text": label, "callback_data": token})
+        keyboard.append(keyboard_row)
     payload = {"chat_id": chat, "text": text[:4000]}
     if keyboard:
         payload["reply_markup"] = {"inline_keyboard": keyboard}

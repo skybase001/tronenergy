@@ -9,11 +9,9 @@ from .repository import bind, callback_action, finish, session
 from .settings import settings
 
 MENU = [
-    ("租赁资源", "rent"),
-    ("我的订单", "orders:0"),
-    ("查询资源", "resources"),
-    ("费用估算", "estimate"),
-    ("帮助 / 客服", "help"),
+    [("⚡ 租赁资源 · Energy / Bandwidth", "rent")],
+    [("📋 我的订单", "orders:0"), ("🔎 查询资源", "resources")],
+    [("🧮 费用估算", "estimate"), ("💬 帮助 / 客服", "help")],
 ]
 STATES = {
     "PENDING_APPROVAL": "待人工确认，尚未分配资源",
@@ -122,8 +120,15 @@ def handle(update):
         if command in ("/start", "/help", "help", "/cancel"):
             draft = {}
             done(
-                "欢迎使用 TronEnergy。下单后由运营人工核实审批。\n/cancel 只退出当前输入，不取消订单。\n客服："
-                + settings().support_username,
+                "\n⚡ TronEnergy · 资源服务\n"
+                "租赁 Energy / Bandwidth，查询资源与订单。\n\n"
+                "下单流程\n"
+                "选择资源 → 查看报价 → 提交订单 → 人工审批\n\n"
+                "快捷指令\n"
+                "/start 打开菜单 · /orders 我的订单\n"
+                "/cancel 只退出当前输入，不取消订单。\n\n"
+                "💬 客服：" + settings().support_username
+                + "\n\n请选择下方功能：",
                 MENU,
             )
         elif command in ("/rent", "rent"):
