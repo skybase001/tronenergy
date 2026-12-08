@@ -114,7 +114,7 @@ jobs:
           #"${compose[@]}" run --rm --no-deps -T migrate
           "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 "${apps[@]}"
           "${compose[@]}" ps "${apps[@]}"
-          "${compose[@]}" exec -T api-service python -c 'import urllib.request; urllib.request.urlopen("http://0.0.0.0:18000/health/ready", timeout=10)'
+          "curl http://0.0.0.0:18000/health/ready" --fail --max-time 10'
           REMOTE
           } | ssh -F "$ssh_dir/config" deployment \
             "bash -se -- '$DEPLOY_COMPOSE_FILE' '$DEPLOY_ENV_FILE' '$DEPLOY_IMAGE' '$DEPLOY_TELEGRAM_ENABLED'"
