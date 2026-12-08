@@ -115,11 +115,11 @@ def handle(update):
         if command in ("/start", "/help", "help", "/cancel"):
             draft = {}
             done(
-                "⚡ <b>TronEnergy · 资源服务</b>\n\n"
+                "⚡ <b>TronEnergy · 资源服务</b>\n"
                 "租赁 Energy / Bandwidth，查询资源与订单。\n\n"
                 "📝 <b>下单流程</b>\n"
                 "选择资源 → 查看报价 → 提交订单 → 人工审批\n\n"
-                "⌨️ <b>快捷指令</b>  \n"
+                "⌨️ <b>快捷指令</b> \n"
                 "/start — 打开菜单\n"
                 "/cancel — 退出当前输入\n"
                 "/orders — 我的订单\n"
