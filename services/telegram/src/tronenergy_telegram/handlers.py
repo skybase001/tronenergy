@@ -99,9 +99,7 @@ def handle(update):
         )
         return
     catalog = api(binding["tenant_id"], "GET", "/v1/catalog")
-    banner = f"🧪 <b>当前网络：</b><code>{catalog['network']}</code>\n" + (
-        "<blockquote>测试网演练，无真实收费</blockquote>  \n" if catalog["network"] != "mainnet" else ""
-    )
+    banner = f"🧪 <b>当前网络：</b><code>{catalog['network']}</code>\n"
 
     def done(message, buttons=(), order_id=None):
         finish(update, current, draft, banner + message, buttons, order_id)
