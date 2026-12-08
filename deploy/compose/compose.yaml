@@ -1,98 +1,48 @@
 x-app: &app
-  image: ${TE_IMAGE:-tronenergy:local}
-  build:
-    context: ../..
-    dockerfile: deploy/containers/Dockerfile
-  env_file: ../../.env
+  image: ${TE_IMAGE}
+  env_file: .env
+  network_mode: host
   environment: &env
-    TE_DATABASE_URL: postgresql://tronenergy:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/tronenergy
-    TE_REDIS_URL: redis://redis:6379/0
-    TE_CHAIN_URL: http://chain-service:8002
-    TE_RENTAL_URL: http://rental-service:8001
-    TE_SIGNER_URL: http://signer-service:8003
-  restart: unless-stopped
-  depends_on:
-    migrate:
-      condition: service_completed_successfully
+    TE_NO: 1
 
 x-telegram: &telegram
-  image: ${TE_IMAGE:-tronenergy:local}
-  build:
-    context: ../..
-    dockerfile: deploy/containers/Dockerfile
-  profiles: [telegram]
+  image: ${TE_IMAGE}
+  #profiles: [telegram]
   restart: unless-stopped
+  network_mode: host
+  env_file: .env
   # Intentionally no shared env_file: no admin/internal/signing secrets in the bot.
   environment: &telegram-env
-    TE_DATABASE_URL: ${TE_TG_DATABASE_URL:-postgresql://tronenergy:${POSTGRES_PASSWORD}@postgres:5432/tronenergy}
-    TE_TG_BOT_ID: ${TE_TG_BOT_ID:-1}
-    TE_TG_BOT_TOKEN: ${TE_TG_BOT_TOKEN:-}
-    TE_TG_WEBHOOK_SECRET: ${TE_TG_WEBHOOK_SECRET:-}
-    TE_TG_WEBHOOK_PUBLIC_URL: ${TE_TG_WEBHOOK_PUBLIC_URL:-}
-    TE_TG_MODE: ${TE_TG_MODE:-webhook}
-    TE_TG_LOG_LEVEL: ${TE_TG_LOG_LEVEL:-INFO}
-    TE_TG_API_BASE_URL: http://api-service:8000
-    TE_TG_CREDENTIALS_FILE: /run/secrets/telegram_customers
-    TE_TG_SUPPORT_USERNAME: ${TE_TG_SUPPORT_USERNAME:-请联系邀请您的运营人员}
     TE_TG_ORDER_POLL_SECONDS: ${TE_TG_ORDER_POLL_SECONDS:-15}
     TE_TG_SESSION_TTL_SECONDS: ${TE_TG_SESSION_TTL_SECONDS:-900}
     TE_TG_INVITE_TTL_SECONDS: ${TE_TG_INVITE_TTL_SECONDS:-900}
-  depends_on:
-    migrate:
-      condition: service_completed_successfully
 
 services:
   telegram-service:
     <<: *telegram
     command: ["uvicorn", "tronenergy_telegram.main:app", "--host", "0.0.0.0", "--port", "8004"]
-    ports: ["127.0.0.1:8004:8004"]
   telegram-worker:
     <<: *telegram
     command: ["python", "-m", "tronenergy_telegram.worker"]
-    secrets: [telegram_customers]
-  postgres:
-    image: postgres:17
     environment:
-      POSTGRES_DB: tronenergy
-      POSTGRES_USER: tronenergy
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tronenergy -d tronenergy"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-    restart: unless-stopped
-  redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis-data:/data
-    restart: unless-stopped
-  migrate:
-    <<: *app
-    command: ["python", "-m", "tronenergy_storage.migrate"]
-    restart: "no"
-    depends_on:
-      postgres:
-        condition: service_healthy
+      TE_TG_CREDENTIALS_FILE: /run/secrets/telegram_customers
+    secrets: [telegram_customers]
   api-service:
     <<: *app
-    command: ["uvicorn", "tronenergy_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "tronenergy_api.main:app", "--host", "0.0.0.0", "--port", "18000"]
     ports: ["127.0.0.1:8000:8000"]
   rental-service:
     <<: *app
-    command: ["uvicorn", "tronenergy_rental.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    command: ["uvicorn", "tronenergy_rental.main:app", "--host", "0.0.0.0", "--port", "18001"]
   rental-worker:
     <<: *app
     command: ["python", "-m", "tronenergy_rental.worker"]
   chain-service:
     <<: *app
-    command: ["uvicorn", "tronenergy_chain.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    command: ["uvicorn", "tronenergy_chain.main:app", "--host", "0.0.0.0", "--port", "18002"]
   signer-service:
     <<: *app
-    command: ["uvicorn", "tronenergy_signer.main:app", "--host", "0.0.0.0", "--port", "8003"]
+    command: ["uvicorn", "tronenergy_signer.main:app", "--host", "0.0.0.0", "--port", "18003"]
     environment:
       <<: *env
       TE_PRIVATE_KEY_FILE: /run/secrets/tron_testnet_key
@@ -101,12 +51,8 @@ services:
     <<: *app
     command: ["python", "-m", "tronenergy_observer.worker"]
 
-volumes:
-  postgres-data:
-  redis-data:
-
 secrets:
-  telegram_customers:
-    file: ../../config/local/telegram-customers.json
   tron_testnet_key:
-    file: ../../config/local/signer.key
+    file: ./signer.key
+  telegram_customers:
+    file: ./telegram_customers
