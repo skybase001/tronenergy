@@ -121,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           for i in {1..10}; do
-            if curl -sSf http://localhost:8000/health/ready; then
+            if curl -sSf http://localhost:18000/health/ready; then
               echo "API is ready."
               exit 0
             fi
