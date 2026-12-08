@@ -306,6 +306,15 @@ def handle(update):
     except RemoteError as exc:
         if exc.retryable:
             raise
+        if draft.get("state") == "amount":
+            draft = {}
+            done(
+                "本次费用估算未完成，未签名或发送转账。\n"
+                "请检查当前网络、发送地址余额及转账金额后重新估算。\n"
+                f"错误码：{exc.code}\n支持编号：{exc.request_id or op}",
+                [("重新估算", "estimate"), ("返回首页", "help")],
+            )
+            return
         done(
             ERRORS.get(exc.code, "暂时无法完成此操作，请联系客服。")
             + f"\n错误码：{exc.code}\n支持编号：{exc.request_id or op}",

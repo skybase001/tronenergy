@@ -120,6 +120,12 @@ def action(binding, operation_id, method, path, body):
     try:
         result = api(binding["tenant_id"], method, path, body, operation_id)
     except RemoteError as exc:
+        # Estimation only simulates/builds an unsigned transaction. There is no
+        # unknown business write to recover, so let this update finish instead
+        # of indefinitely blocking the user's later messages (including /cancel).
+        # Apply this to persisted actions too, to release pre-upgrade retries.
+        if method == "POST" and path == "/v1/estimates/transfers":
+            exc.retryable = False
         if not exc.retryable:
             with transaction() as conn:
                 conn.execute(

@@ -358,3 +358,53 @@ def test_tracking_deduplicates_and_keeps_manual_refund(database, monkeypatch):
     with transaction() as conn:
         assert one(conn, "SELECT count(*) AS n FROM telegram_notifications")["n"] == 2
         assert one(conn, "SELECT done FROM telegram_tracking")["done"]
+
+
+def test_estimate_failure_releases_queued_cancel(database, monkeypatch):
+    from psycopg.types.json import Jsonb
+
+    assert bind(1, 1, invite("tenant"))
+    session(1)
+    draft = {
+        "state": "amount",
+        "token": {"symbol": "TRX", "decimals": 6},
+        "sender": ADDRESS,
+        "receiver": ADDRESS,
+    }
+    with transaction() as conn:
+        conn.execute(
+            "UPDATE telegram_sessions SET draft=%s,expires_at=now()+interval '1 hour'", (Jsonb(draft),)
+        )
+        # Emulate a request already stuck before upgrading the worker.
+        conn.execute(
+            """INSERT INTO telegram_actions
+                     (operation_id,bot_id,user_id,tenant_id,method,path,body)
+                     VALUES ('tg:123:1:estimate',123,1,'tenant','POST','/v1/estimates/transfers',%s)""",
+            (
+                Jsonb(
+                    {
+                        "kind": "TRX",
+                        "sender": ADDRESS,
+                        "receiver": ADDRESS,
+                        "amount": 1000000,
+                        "signatures": 1,
+                    }
+                ),
+            ),
+        )
+    ingest(message(update_id=1, text="1"))
+    ingest(message(update_id=2, text="/cancel"))
+    monkeypatch.setattr(handlers, "api", lambda *args: {"network": "nile"})
+
+    def fail(*args):
+        raise RemoteError("RPC_REJECTED", True, "rpc-request")
+
+    monkeypatch.setattr(api_client, "api", fail)
+    assert worker.process_one()
+    assert worker.process_one()
+    with transaction() as conn:
+        assert one(conn, "SELECT count(*) AS n FROM telegram_updates WHERE status='DONE'")["n"] == 2
+        assert one(conn, "SELECT status FROM telegram_actions")["status"] == "REJECTED"
+        payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='update:123:1'")["payload"]
+        assert "RPC_REJECTED" in payload["text"]
+        assert payload["reply_markup"]["inline_keyboard"][0][0]["text"] == "重新估算"
