@@ -218,6 +218,21 @@ def notify(conn, user, chat, text, buttons=(), version=0, notification_id=None):
     conn.execute("UPDATE telegram_notifications SET payload=%s WHERE id=%s", (Jsonb(payload), nid))
 
 
+class StaleCallback(ValueError):
+    """A missing or stale callback, not a failure of the current draft."""
+
+
+def reusable_action(action):
+    if action in {"help", "rent", "resources", "estimate"}:
+        return True
+    kind, separator, value = action.partition(":")
+    if not separator or not value:
+        return False
+    if kind == "orders":
+        return value.isascii() and value.isdecimal() and int(value) <= 10000
+    return kind in {"order", "again", "cancel_order"}
+
+
 def callback_action(update, current, recovering=False):
     with transaction() as conn:
         row = one(
@@ -226,29 +241,35 @@ def callback_action(update, current, recovering=False):
                    WHERE c.token_hash=%s AND c.bot_id=%s AND c.user_id=%s AND c.chat_id=%s""",
             (digest(update["payload"]["callback"]), settings().bot_id, update["user_id"], update["chat_id"]),
         )
-    if (
-        not row
-        or (row["expires_at"] <= now() and not recovering)
-        or row["version"] != current["version"]
-        or row["message_id"] != update["payload"].get("message_id")
+    if not row or row["message_id"] != update["payload"].get("message_id"):
+        raise StaleCallback("按钮已失效，请使用 /start 打开菜单。")
+    if not reusable_action(row["action"]) and (
+        (row["expires_at"] <= now() and not recovering) or row["version"] != current["version"]
     ):
-        raise ValueError("页面已更新或按钮已过期，请使用最新菜单 /start")
+        raise StaleCallback("此操作属于旧页面，请使用当前流程的最新按钮。")
     return row["action"]
 
 
-def finish(update, current, draft, text, buttons=(), order_id=None):
+def finish(update, current, draft, text, buttons=(), order_id=None, *, preserve_session=False):
     with transaction() as conn:
-        updated = conn.execute(
-            """UPDATE telegram_sessions SET version=version+1,draft=%s,expires_at=%s
+        if preserve_session:
+            updated = one(
+                conn,
+                "SELECT version FROM telegram_sessions WHERE bot_id=%s AND user_id=%s AND version=%s FOR UPDATE",
+                (settings().bot_id, update["user_id"], current["version"]),
+            )
+        else:
+            updated = conn.execute(
+                """UPDATE telegram_sessions SET version=version+1,draft=%s,expires_at=%s
                        WHERE bot_id=%s AND user_id=%s AND version=%s RETURNING version""",
-            (
-                Jsonb(draft),
-                now() + timedelta(seconds=settings().session_ttl_seconds),
-                settings().bot_id,
-                update["user_id"],
-                current["version"],
-            ),
-        ).fetchone()
+                (
+                    Jsonb(draft),
+                    now() + timedelta(seconds=settings().session_ttl_seconds),
+                    settings().bot_id,
+                    update["user_id"],
+                    current["version"],
+                ),
+            ).fetchone()
         if not updated:
             raise RuntimeError("stale session owner")
         if order_id:

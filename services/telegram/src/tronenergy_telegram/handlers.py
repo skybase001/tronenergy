@@ -102,7 +102,13 @@ def handle(update):
     banner = f"🧪 <b>当前网络：</b><code>{catalog['network']}</code>\n"
 
     def done(message, buttons=(), order_id=None):
-        finish(update, current, draft, banner + message, buttons, order_id)
+        navigation = command in ("/start", "/help", "help", "/orders") or command.startswith(
+            ("orders:", "order:", "cancel_order:")
+        )
+        if navigation:
+            finish(update, current, draft, banner + message, buttons, order_id, preserve_session=True)
+        else:
+            finish(update, current, draft, banner + message, buttons, order_id)
 
     def request(method, path, body=None, suffix="read"):
         if method == "POST":
@@ -111,20 +117,17 @@ def handle(update):
 
     try:
         if command in ("/start", "/help", "help", "/cancel"):
-            draft = {}
+            if command == "/cancel":
+                draft = {}
             done(
-                "⚡ <b>TronEnergy · 资源服务</b>\n"
-                "租赁 Energy / Bandwidth，查询资源与订单。\n\n"
+                "⚡ <b>TronEnergy · 资源服务</b>\n\n"
                 "📝 <b>下单流程</b>\n"
                 "选择资源 → 查看报价 → 提交订单 → 人工审批\n\n"
                 "⌨️ <b>快捷指令</b> \n"
                 "/start — 打开菜单\n"
                 "/cancel — 退出当前输入\n"
-                "/orders — 我的订单\n"
-                "<i>退出输入不会取消已提交的订单。</i>\n\n"
-
-                "💬 客服：" + settings().support_username
-                + "\n\n👇 <b>请选择下方功能</b>",
+                "/orders — 我的订单\n\n"
+                "💬 客服：" + settings().support_username + "\n\n👇 <b>请选择下方功能</b>",
                 MENU,
             )
         elif command in ("/rent", "rent"):
@@ -154,7 +157,6 @@ def handle(update):
         elif command in ("/orders",) or command.startswith("orders:"):
             offset = int(command.split(":")[1]) if ":" in command else 0
             rows = request("GET", f"/v1/orders?limit=5&offset={offset}")
-            draft = {}
             buttons = [
                 (f"{r['id'][:8]} · {STATES.get(r['status'], r['status'])}", "order:" + r["id"]) for r in rows
             ]
@@ -167,6 +169,12 @@ def handle(update):
             kind, oid = command.split(":", 1)
             order = request("GET", "/v1/orders/" + oid)
             if kind == "cancel_order":
+                if order["status"] != "PENDING_APPROVAL":
+                    done(
+                        "订单状态已更新，当前不能取消。\n" + order_text(order, catalog["network"]),
+                        [("查看最新详情", "order:" + oid)],
+                    )
+                    return
                 done(
                     "确定取消这笔尚未审批的订单？\n" + oid,
                     [("确认取消", "confirm_cancel:" + oid), ("返回详情", "order:" + oid)],
@@ -183,7 +191,7 @@ def handle(update):
                     [(f"{d} 秒", f"duration:{d}") for d in catalog["duration_options"]],
                 )
             else:
-                if kind == "confirm_cancel":
+                if kind == "confirm_cancel" and order["status"] == "PENDING_APPROVAL":
                     request(
                         "POST",
                         f"/v1/orders/{oid}/cancel",
@@ -191,7 +199,8 @@ def handle(update):
                         "cancel",
                     )
                     order = request("GET", "/v1/orders/" + oid)
-                draft = {}
+                if kind == "confirm_cancel":
+                    draft = {}
                 buttons = [("刷新", "order:" + oid), ("再租一单", "again:" + oid)]
                 if order["status"] == "PENDING_APPROVAL":
                     buttons.append(("取消订单", "cancel_order:" + oid))

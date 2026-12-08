@@ -11,7 +11,7 @@ from tronenergy_storage.db import one, pool, transaction
 
 from .api_client import RemoteError, api, telegram
 from .handlers import STATES, handle
-from .repository import finish, notify, session, user_lock
+from .repository import StaleCallback, finish, notify, session, user_lock
 from .settings import settings
 
 log = logging.getLogger("telegram-worker")
@@ -45,6 +45,11 @@ def process_one():
             try:
                 handle(update)
                 log.info("update_processed", extra={"update_id": update["update_id"]})
+            except StaleCallback as exc:
+                current = session(update["user_id"])
+                finish(
+                    update, current, current["draft"], str(exc), [("打开菜单", "help")], preserve_session=True
+                )
             except ValueError:
                 finish(update, session(update["user_id"]), {}, "页面已过期，请使用 /start。")
             except Exception as exc:

@@ -408,3 +408,40 @@ def test_estimate_failure_releases_queued_cancel(database, monkeypatch):
         payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='update:123:1'")["payload"]
         assert "RPC_REJECTED" in payload["text"]
         assert payload["reply_markup"]["inline_keyboard"][0][0]["text"] == "重新估算"
+
+
+def test_old_navigation_preserves_current_wizard(database, monkeypatch):
+    from psycopg.types.json import Jsonb
+    from tronenergy_telegram.repository import notify
+
+    assert bind(1, 1, invite("tenant"))
+    current = session(1)
+    with transaction() as conn:
+        notify(conn, 1, 1, "old menu", [("帮助", "help"), ("确认", "submit")], current["version"], "old-menu")
+        conn.execute("UPDATE telegram_notifications SET message_id=42 WHERE id='old-menu'")
+        conn.execute("UPDATE telegram_callbacks SET expires_at=now()-interval '1 day'")
+        conn.execute(
+            "UPDATE telegram_sessions SET version=version+1,draft=%s,expires_at=now()+interval '1 hour'",
+            (Jsonb({"state": "resource"}),),
+        )
+        payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='old-menu'")["payload"]
+    before = session(1)
+    monkeypatch.setattr(handlers, "api", lambda *args: {"network": "nile"})
+    monkeypatch.setattr(worker, "telegram", lambda *args: True)
+    for i, index in enumerate([0, 0, 1], 1):
+        ingest(
+            {
+                "update_id": i,
+                "callback_query": {
+                    "id": str(i),
+                    "from": {"id": 1},
+                    "data": payload["reply_markup"]["inline_keyboard"][index][0]["callback_data"],
+                    "message": {"message_id": 42, "chat": {"id": 1, "type": "private"}},
+                },
+            }
+        )
+        assert worker.process_one()
+        after = session(1)
+        assert after["version"] == before["version"]
+        assert after["draft"] == before["draft"]
+        assert after["expires_at"] == before["expires_at"]
