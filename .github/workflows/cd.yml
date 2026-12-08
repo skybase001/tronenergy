@@ -111,7 +111,7 @@ jobs:
           #"${compose[@]}" pull migrate "${apps[@]}"
           # Stop old writers before running migrations.
           "${compose[@]}" stop -t 60 "${apps[@]}"
-          #"${compose[@]}" run --rm --no-deps -T migrate
+          "${compose[@]}" run --rm --no-deps -T api-service python -m tronenergy_storage.migrate
           "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 "${apps[@]}"
           "${compose[@]}" ps "${apps[@]}"
           REMOTE

@@ -136,6 +136,39 @@ def bind_invite(user, chat, token):
     return True
 
 
+def register(user, chat):
+    """Create one isolated customer atomically; never reactivate a revoked binding."""
+    bot = settings().bot_id
+    with transaction() as conn:
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(%s)",
+            (
+                int.from_bytes(
+                    hashlib.sha256(f"register:{bot}:{user}".encode()).digest()[:8], "big", signed=True
+                ),
+            ),
+        )
+        existing = one(conn, "SELECT * FROM telegram_bindings WHERE bot_id=%s AND user_id=%s", (bot, user))
+        if existing:
+            return existing
+        tenant = "tg-" + str(uuid4())
+        key = secrets.token_urlsafe(32)
+        conn.execute(
+            "INSERT INTO telegram_customers(tenant_id,api_key,api_key_hash) VALUES (%s,%s,%s)",
+            (tenant, key, digest(key)),
+        )
+        binding = one(
+            conn,
+            "INSERT INTO telegram_bindings(bot_id,user_id,chat_id,tenant_id) VALUES (%s,%s,%s,%s) RETURNING *",
+            (bot, user, chat, tenant),
+        )
+        conn.execute(
+            "INSERT INTO telegram_audit(bot_id,user_id,action,target) VALUES (%s,%s,'REGISTERED',%s)",
+            (bot, user, tenant),
+        )
+        return binding
+
+
 def session(user):
     with transaction() as conn:
         conn.execute(
@@ -179,7 +212,7 @@ def notify(conn, user, chat, text, buttons=(), version=0, notification_id=None):
             )
             keyboard_row.append({"text": label, "callback_data": token})
         keyboard.append(keyboard_row)
-    payload = {"chat_id": chat, "text": text[:4000]}
+    payload = {"chat_id": chat, "text": text[:4000], "parse_mode": "HTML"}
     if keyboard:
         payload["reply_markup"] = {"inline_keyboard": keyboard}
     conn.execute("UPDATE telegram_notifications SET payload=%s WHERE id=%s", (Jsonb(payload), nid))

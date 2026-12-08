@@ -2,6 +2,14 @@
 
 本实现对应 [telegram-client-v1](telegram-client-v1.md)，使用现有 httpx 直接调用 Telegram Bot API，不增加 aiogram 依赖。逻辑集中在 `handlers.py`，持久化在 `repository.py`，Webhook 和 Worker 分别运行。未实现自动审批；不提供“已付款”按钮，因此也不新增付款声明接口。当前使用测试网人工演练，不引导真实付款。
 
+## 自动注册（新版）
+
+用户首次私聊发送 `/start`（或其他普通消息）时自动创建独立客户并绑定 Telegram ID，无需邀请、手动生成 Key 或逐个修改 `TE_API_KEYS`。账户与随机客户凭据持久化在 PostgreSQL，重启不重新注册。订单仍需人工审批。
+
+升级前停止应用写入，使用新版本运行 `python -m tronenergy_storage.migrate`，应用新增迁移 `004_telegram_registration.sql` 后再启动 API 和 Telegram Worker。两者必须访问相同的业务数据库/schema；若使用专用数据库角色，Worker 需拥有 `telegram_customers` 的 SELECT/INSERT 权限，API 需拥有该表及 `telegram_bindings` 的 SELECT 权限。新表包含私密 API 凭据，禁止公开或输出到日志。
+
+现有邀请绑定与静态客户 Key 继续兼容；下文邀请命令仅用于旧流程。已停用账户不会自动重新激活。新用户不需要客户凭据 JSON；若沿用本仓库 Compose 的 secret 挂载，仍需保留源文件 `telegram_customers`，纯自动注册部署可以填 `{}`，已有客户则保留原映射。
+
 ## 1. 准备配置
 
 通过 BotFather 创建测试 Bot，取得 token；数字 bot ID 是 token 冒号前部分，注册和轮询命令会用 getMe 核对。独立生成 Webhook secret，例如 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。

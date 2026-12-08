@@ -25,6 +25,7 @@ services:
     <<: *telegram
     command: ["python", "-m", "tronenergy_telegram.worker"]
     environment:
+      <<: *telegram-env
       TE_TG_CREDENTIALS_FILE: /run/secrets/telegram_customers
     secrets: [telegram_customers]
   api-service:

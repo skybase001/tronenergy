@@ -5,7 +5,7 @@ from tronenergy_storage.db import one, transaction
 from tronpy.keys import is_base58check_address
 
 from .api_client import RemoteError, action, amount_units, api, trx
-from .repository import bind, callback_action, finish, session
+from .repository import bind, callback_action, finish, register, session
 from .settings import settings
 
 MENU = [
@@ -89,23 +89,18 @@ def handle(update):
             finish(update, current, {}, "邀请无效、已使用或已过期，请联系运营。")
             return
         command = "/start"
-    with transaction() as conn:
-        binding = one(
-            conn,
-            "SELECT * FROM telegram_bindings WHERE bot_id=%s AND user_id=%s AND active",
-            (settings().bot_id, update["user_id"]),
-        )
-    if not binding:
+    binding = register(update["user_id"], update["chat_id"])
+    if not binding["active"]:
         finish(
             update,
             current,
             {},
-            "请先使用运营提供的一次性邀请链接绑定账户。\n客服：" + settings().support_username,
+            "账户已停用，请联系客服。\n客服：" + settings().support_username,
         )
         return
     catalog = api(binding["tenant_id"], "GET", "/v1/catalog")
-    banner = f"网络：{catalog['network']}\n" + (
-        "测试网演练，无真实收费\n" if catalog["network"] != "mainnet" else ""
+    banner = f"🧪 <b>当前网络：</b><code>{catalog['network']}</code>\n" + (
+        "<blockquote>测试网演练，无真实收费</blockquote>  \n" if catalog["network"] != "mainnet" else ""
     )
 
     def done(message, buttons=(), order_id=None):
@@ -120,15 +115,18 @@ def handle(update):
         if command in ("/start", "/help", "help", "/cancel"):
             draft = {}
             done(
-                "\n⚡ TronEnergy · 资源服务\n"
+                "⚡ <b>TronEnergy · 资源服务</b>\n\n"
                 "租赁 Energy / Bandwidth，查询资源与订单。\n\n"
-                "下单流程\n"
+                "📝 <b>下单流程</b>\n"
                 "选择资源 → 查看报价 → 提交订单 → 人工审批\n\n"
-                "快捷指令\n"
-                "/start 打开菜单 · /orders 我的订单\n"
-                "/cancel 只退出当前输入，不取消订单。\n\n"
+                "⌨️ <b>快捷指令</b>  \n"
+                "/start — 打开菜单\n"
+                "/cancel — 退出当前输入\n"
+                "/orders — 我的订单\n"
+                "<i>退出输入不会取消已提交的订单。</i>\n\n"
+
                 "💬 客服：" + settings().support_username
-                + "\n\n请选择下方功能：",
+                + "\n\n👇 <b>请选择下方功能</b>",
                 MENU,
             )
         elif command in ("/rent", "rent"):

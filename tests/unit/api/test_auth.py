@@ -25,3 +25,32 @@ def test_internal_api_requires_service_token():
 
     response = TestClient(rental).get("/v1/admin/pools", headers={"X-Tenant": "admin", "X-Admin": "1"})
     assert response.status_code == 401
+
+
+def test_registered_customer_cannot_access_admin(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    from tronenergy_api import main
+
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = {"tenant_id": "tg-customer"}
+    monkeypatch.setattr(main, "transaction", lambda: nullcontext(conn))
+    response = TestClient(app).get("/v1/admin/pools", headers={"X-API-Key": "dynamic-key"})
+    assert response.status_code == 403
+    sql, params = conn.execute.call_args.args
+    assert "b.active" in sql
+    assert "dynamic-key" not in params
+
+
+def test_unknown_customer_key_is_rejected(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    from tronenergy_api import main
+
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = None
+    monkeypatch.setattr(main, "transaction", lambda: nullcontext(conn))
+    response = TestClient(app).get("/v1/catalog", headers={"X-API-Key": "unknown-key"})
+    assert response.status_code == 401

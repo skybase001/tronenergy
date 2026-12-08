@@ -10,6 +10,7 @@ from tronenergy_domain.client import call
 from tronenergy_domain.config import settings
 from tronenergy_domain.models import Error
 from tronenergy_domain.web import app
+from tronenergy_storage.db import one, transaction
 
 app = app("api-service")
 
@@ -27,6 +28,17 @@ def authenticate(key):
     for known in cfg.admin_keys:
         if hmac.compare_digest(known, key):
             return "admin:" + hashlib.sha256(key.encode()).hexdigest()[:12], True
+    if key:
+        with transaction() as conn:
+            customer = one(
+                conn,
+                """SELECT c.tenant_id FROM telegram_customers c
+                   JOIN telegram_bindings b ON b.tenant_id=c.tenant_id
+                   WHERE c.api_key_hash=%s AND b.active LIMIT 1""",
+                (hashlib.sha256(key.encode()).hexdigest(),),
+            )
+        if customer:
+            return customer["tenant_id"], False
     raise Error("UNAUTHORIZED", "invalid API key", 401)
 
 
@@ -37,13 +49,13 @@ async def gateway(
     x_api_key: str = Header(default=""),
     idempotency_key: str = Header(default=""),
 ):
-    tenant, admin = authenticate(x_api_key)
+    from starlette.concurrency import run_in_threadpool
+
+    tenant, admin = await run_in_threadpool(authenticate, x_api_key)
     if path.startswith("admin/") and not admin:
         raise Error("FORBIDDEN", "administrator role required", 403)
     # Atomic counter with expiry; Redis failure closes the public ingress, not background workers.
     bucket = hashlib.sha256(x_api_key.encode()).hexdigest() + ":" + str(int(time.time()) // 60)
-    from starlette.concurrency import run_in_threadpool
-
     try:
         count = await run_in_threadpool(
             cache().eval,

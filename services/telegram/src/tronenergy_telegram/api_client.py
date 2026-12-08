@@ -54,8 +54,18 @@ def api(tenant, method, path, body=None, key=""):
         path,
     ):
         raise ValueError("unsupported customer endpoint")
-    credentials = json.loads(Path(settings().credentials_file).read_text(encoding="utf-8"))
-    credential = credentials.get(tenant)
+    with transaction() as conn:
+        customer = one(conn, "SELECT api_key FROM telegram_customers WHERE tenant_id=%s", (tenant,))
+    if customer:
+        credential = customer["api_key"]
+    else:
+        path_to_credentials = Path(settings().credentials_file)
+        credentials = (
+            json.loads(path_to_credentials.read_text(encoding="utf-8"))
+            if path_to_credentials.exists()
+            else {}
+        )
+        credential = credentials.get(tenant)
     if not isinstance(credential, str) or not credential:
         raise RemoteError("CUSTOMER_DISABLED")
     request_id = str(uuid4())

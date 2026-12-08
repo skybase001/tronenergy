@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     invite_ttl_seconds: int = Field(default=900, gt=0)
     session_ttl_seconds: int = Field(default=900, gt=0)
     order_poll_seconds: int = Field(default=15, ge=15)
-    support_username: str = "请联系邀请您的运营人员"
+    support_username: str = "请联系运营人员"
 
 
 @lru_cache

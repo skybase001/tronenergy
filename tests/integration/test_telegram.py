@@ -9,7 +9,7 @@ from tronenergy_storage.db import one, transaction
 from tronenergy_telegram import api_client, handlers, worker
 from tronenergy_telegram.api_client import RemoteError, action
 from tronenergy_telegram.main import app
-from tronenergy_telegram.repository import bind, callback_action, digest, ingest, invite, session
+from tronenergy_telegram.repository import bind, callback_action, digest, ingest, invite, register, session
 from tronenergy_telegram.settings import settings
 
 pytestmark = pytest.mark.integration
@@ -62,6 +62,42 @@ def test_invites_identity_and_expiry(database):
             (digest(expired),),
         )
     assert not bind(3, 3, expired)
+
+
+def test_auto_registration_identity_and_revocation(database):
+    from tronenergy_api.main import authenticate
+
+    first = register(1, 1)
+    assert register(1, 1)["tenant_id"] == first["tenant_id"]
+    second = register(2, 2)
+    assert first["tenant_id"] != second["tenant_id"]
+    with transaction() as conn:
+        customers = conn.execute("SELECT * FROM telegram_customers").fetchall()
+    assert len(customers) == 2
+    assert len({c["api_key"] for c in customers}) == 2
+    for customer in customers:
+        assert authenticate(customer["api_key"]) == (customer["tenant_id"], False)
+    with transaction() as conn:
+        conn.execute("UPDATE telegram_bindings SET active=false WHERE user_id=1")
+    assert not register(1, 1)["active"]
+    key = next(c["api_key"] for c in customers if c["tenant_id"] == first["tenant_id"])
+    with pytest.raises(Error):
+        authenticate(key)
+    token = invite("legacy", 3)
+    assert bind(3, 3, token)
+    assert register(3, 3)["tenant_id"] == "legacy"
+
+
+def test_start_registers_without_invitation(database, monkeypatch):
+    monkeypatch.setattr(handlers, "api", lambda *args: {"network": "nile"})
+    ingest(message())
+    assert worker.process_one()
+    with transaction() as conn:
+        binding = one(conn, "SELECT * FROM telegram_bindings WHERE user_id=1")
+        assert binding["active"]
+        notification = one(conn, "SELECT * FROM telegram_notifications")
+        assert "TronEnergy" in notification["payload"]["text"]
+        assert one(conn, "SELECT count(*) AS n FROM telegram_invites")["n"] == 0
 
 
 def test_webhook_auth_dedup_and_out_of_order(database):
