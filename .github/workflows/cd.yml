@@ -114,7 +114,19 @@ jobs:
           #"${compose[@]}" run --rm --no-deps -T migrate
           "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 "${apps[@]}"
           "${compose[@]}" ps "${apps[@]}"
-          "curl http://0.0.0.0:18000/health/ready --fail --max-time 10" 
           REMOTE
           } | ssh -F "$ssh_dir/config" deployment \
             "bash -se -- '$DEPLOY_COMPOSE_FILE' '$DEPLOY_ENV_FILE' '$DEPLOY_IMAGE' '$DEPLOY_TELEGRAM_ENABLED'"
+      - name: Check API readiness
+        run: |
+          set -euo pipefail
+          for i in {1..10}; do
+            if curl -sSf http://localhost:8000/health/ready; then
+              echo "API is ready."
+              exit 0
+            fi
+            echo "Waiting for API to be ready... ($i/10)"
+            sleep 5
+          done
+          echo "::error::API did not become ready in time."
+          exit 1
