@@ -59,7 +59,7 @@ jobs:
           [[ "$DEPLOY_ENV_FILE" =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo '::error::Use an absolute environment file path without spaces.'; exit 1; }
           [[ "$DEPLOY_TELEGRAM_ENABLED" == true || "$DEPLOY_TELEGRAM_ENABLED" == false ]] || exit 1
           ssh_dir="$(mktemp -d)"
-          trap 'rm -rf "$ssh_dir"' EXIT
+          printf 'DEPLOY_SSH_DIR=%s\n' "$ssh_dir" >> "$GITHUB_ENV"
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           printf '%s\n' "$BASTION_SSH_PRIVATE_KEY" > "$ssh_dir/bastion_key"
@@ -118,10 +118,13 @@ jobs:
           } | ssh -F "$ssh_dir/config" deployment \
             "bash -se -- '$DEPLOY_COMPOSE_FILE' '$DEPLOY_ENV_FILE' '$DEPLOY_IMAGE' '$DEPLOY_TELEGRAM_ENABLED'"
       - name: Check API readiness
+        shell: bash
         run: |
           set -euo pipefail
+          ssh -F "$DEPLOY_SSH_DIR/config" deployment 'bash -se' <<'REMOTE'
+          set -euo pipefail
           for i in {1..10}; do
-            if curl -sSf http://0.0.0.0:18000/health/ready; then
+            if curl --fail --silent --show-error --noproxy '*' --connect-timeout 5 --max-time 10 http://127.0.0.1:18000/health/ready; then
               echo "API is ready."
               exit 0
             fi
@@ -130,3 +133,11 @@ jobs:
           done
           echo "::error::API did not become ready in time."
           exit 1
+          REMOTE
+      - name: Clean up deployment SSH credentials
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${DEPLOY_SSH_DIR:-}" && -d "$DEPLOY_SSH_DIR" ]]; then
+            rm -rf -- "$DEPLOY_SSH_DIR"
+          fi
