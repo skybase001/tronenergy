@@ -99,7 +99,7 @@ def handle(update):
         )
         return
     catalog = api(binding["tenant_id"], "GET", "/v1/catalog")
-    banner = f"🧪 <b>当前网络：</b><code>{catalog['network']}</code>\n"
+    banner = f"🧪 <b>当前网络：</b><code>{catalog['network']}</code>\n\n"
 
     def done(message, buttons=(), order_id=None):
         navigation = command in ("/start", "/help", "help", "/orders") or command.startswith(
@@ -120,7 +120,6 @@ def handle(update):
             if command == "/cancel":
                 draft = {}
             done(
-                "⚡ <b>TronEnergy · 资源服务</b>\n\n"
                 "📝 <b>下单流程</b>\n"
                 "选择资源 → 查看报价 → 提交订单 → 人工审批\n\n"
                 "⌨️ <b>快捷指令</b> \n"
