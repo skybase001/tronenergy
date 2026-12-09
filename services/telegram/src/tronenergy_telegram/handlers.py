@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from html import escape
 
 from tronenergy_domain.models import now
 from tronenergy_storage.db import one, transaction
@@ -111,35 +113,44 @@ def menu_prices(tenant):
     except RemoteError:
         return "价格暂时无法获取，请稍后刷新首页。"
     lines = [
-        "<b>💰 当前租赁价格 (每小时)</b>",
-        "---------",
-        "<pre>"
-        f"<b>Energy</b>: {prices['energy_unit_trx']} TRX/Energy:>12 ",
-        f"<b>Bandwidth</b>: {prices['bandwidth_unit_trx']} TRX/Bandwidth:>12",
+        "<b>💎 实时租赁报价</b>",
+        f"<blockquote>Energy：<code>{escape(str(prices['energy_unit_trx']))}</code> TRX/单位",
+        f"Bandwidth：<code>{escape(str(prices['bandwidth_unit_trx']))}</code> TRX/单位",
+        "",
     ]
     for quote in prices["energy_quotes"]:
-        lines.append(f"<b>{quote['units'] // 1000}k Energy / 1h</b>: {trx(quote['rental_sun'])} TRX:>12")   
-    lines.append("<b>以上为基础租金,不含付款识别尾差,以下单报价为准</b></pre>")
+        lines.append(f"<b>{quote['units'] // 1000}K Energy / 1H</b>：{trx(quote['rental_sun'])} TRX")
+    lines[-1] += "</blockquote>"
     if not prices["one_hour_available"]:
         lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
     burn = prices.get("burn")
+    lines.extend(["", "<b>🔥 直接燃烧 TRX</b>"])
     if burn is None:
-        lines.append("🔥 直接燃烧 TRX:链上单价暂不可用，请稍后刷新。")
+        lines.append("链上单价暂不可用，请稍后刷新。")
     else:
-        lines.extend(
-            [
-                "<b>🔥 直接燃烧 TRX</b>",
-                "---------",
-                "<pre>",
-                f"<b>链上单价</b>:{trx(burn['energy_sun'])} TRX/Energy:>12",
-                *[
-                    f"<b>{q['units'] // 1000}k Energy</b>={trx(q['burn_sun'])} TRX:>12"
-                    for q in prices["energy_quotes"]
-                ],
-                "<b>仅计算能量费用，不含带宽等费用,实际交易能耗可能不同</b></pre>",
-                f"\n<b>查询时间</b>：{local_time(burn['observed_at'])}",
-            ]
-        )
+        lines.extend([
+            f"<blockquote>链上单价：<code>{trx(burn['energy_sun'])}</code> TRX/Energy",
+            "",
+            *[
+                f"{q['units'] // 1000}K Energy：<s>{Decimal(q['burn_sun']) / Decimal(1_000_000):.2f} TRX</s>"
+                for q in prices["energy_quotes"]
+            ],
+        ])
+        lines[-1] += "</blockquote>"
+        savings = [
+            (1 - Decimal(q['rental_sun']) / Decimal(q['burn_sun'])) * 100
+            for q in prices["energy_quotes"] if q.get('burn_sun') and q['burn_sun'] > 0
+        ]
+        if savings and min(savings) >= 1:
+            lines.extend(["", f"<b>📉 能量费用节省约 {min(savings):.0f}%</b>"])
+    lines.extend([
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+        "<i>以上为基础租金，不含付款识别尾差，实际价格以下单报价为准。",
+        "费用对比仅计算 Energy，不含带宽等其他费用。</i>",
+        "",
+        f"🕒 <i>更新于 {local_time(burn['observed_at'] if burn else now().isoformat()).replace(' 北京时间', '（UTC+8）')}</i>",
+    ])
     return "\n".join(lines)
 
 
@@ -171,14 +182,15 @@ def handle(update):
     catalog = api(binding["tenant_id"], "GET", "/v1/catalog")
     banner = f"🧪 <b>当前网络:</b><code>{catalog['network']}</code>\n\n"
 
-    def done(message, buttons=(), order_id=None):
+    def done(message, buttons=(), order_id=None, *, include_banner=True):
+        prefix = banner if include_banner else ""
         navigation = command in ("/start", "/help", "help", "/orders") or command.startswith(
             ("orders:", "order:", "cancel_order:")
         )
         if navigation:
-            finish(update, current, draft, banner + message, buttons, order_id, preserve_session=True)
+            finish(update, current, draft, prefix + message, buttons, order_id, preserve_session=True)
         else:
-            finish(update, current, draft, banner + message, buttons, order_id)
+            finish(update, current, draft, prefix + message, buttons, order_id)
 
     def request(method, path, body=None, suffix="read"):
         if method == "POST":
@@ -189,18 +201,21 @@ def handle(update):
         if command in ("/start", "/help", "help", "/cancel"):
             if command == "/cancel":
                 draft = {}
+            network = {"nile": "NILE TESTNET", "shasta": "SHASTA TESTNET", "mainnet": "MAINNET"}.get(
+                catalog["network"], catalog["network"].upper()
+            )
             done(
-                (
-                    "欢迎使用 索尼克 Tron Energy|BandWith 租赁服务"
-                    "<i>链上支付 自动发货</i>"
-                    if catalog.get("payments_enabled")
-                    else "欢迎使用 TronEnergy。下单后由运营人工核实审批"
-                )
-                + "\n\n"
+                "<b>⚡ SONIC ENERGY | 索尼克</b>\n"
+                "<i>TRON 能量与带宽租赁服务</i>\n\n"
+                + ("🌐" if catalog["network"] == "mainnet" else "🧪")
+                + f" 当前网络：<code>{escape(network)}</code>\n"
+                + ("链上支付 · 自动发货 · 无需授权" if catalog.get("payments_enabled") else "下单后由运营人工核实审批")
+                + "\n━━━━━━━━━━━━━━━━━━\n\n"
                 + menu_prices(binding["tenant_id"])
-                + "\n\n/cancel 只退出当前输入，不取消订单\n客服："
-                + settings().support_username,
+                + "\n\n💬 客服支持：" + escape(settings().support_username)
+                + "\n/cancel 退出当前操作，不取消已创建订单",
                 MENU,
+                include_banner=False,
             )
         elif command in ("/rent", "rent"):
             draft = {"state": "resource"}

@@ -516,8 +516,8 @@ def test_home_menu_displays_rental_and_burn_prices(database, monkeypatch):
     assert worker.process_one()
     with transaction() as conn:
         payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='update:123:1'")["payload"]
-        assert "65k Energy / 1h：0.065 TRX" in payload["text"]
-        assert "消耗 131k Energy：13.1 TRX" in payload["text"]
+        assert "65K Energy / 1H</b>：0.065 TRX" in payload["text"]
+        assert "131K Energy：<s>13.10 TRX</s>" in payload["text"]
         assert payload["reply_markup"]["inline_keyboard"]
         assert one(conn, "SELECT status FROM telegram_updates")["status"] == "DONE"
     assert paths == ["/v1/catalog", "/v1/pricing"]

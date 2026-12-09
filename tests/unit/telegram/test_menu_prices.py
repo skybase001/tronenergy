@@ -31,11 +31,11 @@ def test_menu_prices_use_configured_rent_and_chain_burn(price_config, monkeypatc
     monkeypatch.setattr(handlers, "api", lambda *a: result)
     text = handlers.menu_prices("tenant")
     for expected in (
-        "按 1 小时",
-        "65k Energy / 1h：0.065 TRX",
-        "131k Energy / 1h：0.131 TRX",
-        "消耗 65k Energy：6.5 TRX",
-        "消耗 131k Energy：13.1 TRX",
+        "💎 实时租赁报价",
+        "65K Energy / 1H</b>：0.065 TRX",
+        "131K Energy / 1H</b>：0.131 TRX",
+        "65K Energy：<s>6.50 TRX</s>",
+        "131K Energy：<s>13.10 TRX</s>",
         "不含带宽",
         "识别尾差",
     ):
