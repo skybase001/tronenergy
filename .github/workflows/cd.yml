@@ -29,6 +29,9 @@ jobs:
           DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
           DEPLOY_COMPOSE_FILE: ${{ vars.DEPLOY_COMPOSE_FILE }}
           DEPLOY_ENV_FILE: ${{ vars.DEPLOY_ENV_FILE }}
+          DEPLOY_HTTP_PROXY: ${{ secrets.DEPLOY_HTTP_PROXY || vars.DEPLOY_HTTP_PROXY }}
+          DEPLOY_HTTPS_PROXY: ${{ secrets.DEPLOY_HTTPS_PROXY || vars.DEPLOY_HTTPS_PROXY }}
+          DEPLOY_NO_PROXY: ${{ vars.DEPLOY_NO_PROXY }}
           DEPLOY_TELEGRAM_ENABLED: ${{ vars.DEPLOY_TELEGRAM_ENABLED || 'false' }}
           DEPLOY_PAYMENTS_ENABLED: ${{ vars.DEPLOY_PAYMENTS_ENABLED || 'false' }}
           DEPLOY_IMAGE: crpi-9jwlonaugv9hai08.cn-guangzhou.personal.cr.aliyuncs.com/snake-2001/tronenergy:sha-${{ github.sha }}
@@ -106,8 +109,20 @@ jobs:
           # Send shell-escaped credentials over encrypted stdin, not command arguments.
           {
           printf 'REGISTRY_HOST=%q\nREGISTRY_USERNAME=%q\nREGISTRY_PASSWORD=%q\n' "$REGISTRY_HOST" "$REGISTRY_USERNAME" "$REGISTRY_PASSWORD"
+          printf 'DEPLOY_HTTP_PROXY=%q\nDEPLOY_HTTPS_PROXY=%q\nDEPLOY_NO_PROXY=%q\n' "$DEPLOY_HTTP_PROXY" "$DEPLOY_HTTPS_PROXY" "$DEPLOY_NO_PROXY"
           cat <<'REMOTE'
           set -euo pipefail
+          # Configure this remote shell only. Docker image pulls require daemon-side proxy configuration.
+          if [[ -n "$DEPLOY_HTTP_PROXY" ]]; then
+            export HTTP_PROXY="$DEPLOY_HTTP_PROXY" http_proxy="$DEPLOY_HTTP_PROXY"
+          fi
+          if [[ -n "$DEPLOY_HTTPS_PROXY" ]]; then
+            export HTTPS_PROXY="$DEPLOY_HTTPS_PROXY" https_proxy="$DEPLOY_HTTPS_PROXY"
+          fi
+          if [[ -n "$DEPLOY_NO_PROXY" || -n "$DEPLOY_HTTP_PROXY" || -n "$DEPLOY_HTTPS_PROXY" ]]; then
+            export NO_PROXY="localhost,127.0.0.1,::1${DEPLOY_NO_PROXY:+,$DEPLOY_NO_PROXY}"
+            export no_proxy="$NO_PROXY"
+          fi
           compose_file="$1"
           env_file="$2"
           export TE_IMAGE="$3"

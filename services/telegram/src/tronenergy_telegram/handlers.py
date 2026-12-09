@@ -28,6 +28,8 @@ STATES = {
     "EXPIRED": "订单已过期，请勿付款；如已付款请联系客服核实",
 }
 ERRORS = {
+    "PAYMENT_ADDRESS_REQUIRED": "未收到付款地址，请重新租赁并填写实际转出 TRX 的钱包地址。",
+    "PAYMENT_PAYER_IS_RECEIVER": "付款地址不能是平台收款地址，请填写实际转出 TRX 的个人钱包地址。",
     "INSUFFICIENT_CAPACITY": "当前资源池不足，未创建付款单，请稍后重试。",
     "PAYMENT_ALREADY_PENDING": "你或该付款地址已有待付款单，请先完成或取消，使用 /orders 查看。",
     "PAYMENT_QUEUE_FULL": "当前待付款订单较多，请稍后重试。",

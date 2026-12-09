@@ -73,6 +73,38 @@ CD 使用独立仓库变量 `IMAGE_PULL_SOURCE` 选择拉取来源：`aliyun`（
 
 拉取来源必须包含在推送目标中，不匹配时 CI 提前报错。GHCR-only 模式现在也会执行 CD。若 GHCR 包已有独立权限设置，需允许当前仓库的 Actions 读取和写入该包。
 
+### 部署服务器代理
+
+在仓库 Actions Variables 中按需设置以下值，地址必须从最终部署服务器可访问（`127.0.0.1` 指部署服务器自身）：
+
+```text
+DEPLOY_HTTP_PROXY=http://127.0.0.1:7890
+DEPLOY_HTTPS_PROXY=http://127.0.0.1:7890
+DEPLOY_NO_PROXY=内网域名,内网IP
+```
+
+`7890` 仅为示例，使用实际 HTTP 代理监听端口；HTTPS 请求通过 HTTP 代理时，地址仍可使用 `http://`。包含代理账号密码时，将 `DEPLOY_HTTP_PROXY` / `DEPLOY_HTTPS_PROXY` 放入同名 Secrets，优先于 Variables。
+
+CD 通过 SSH 标准输入传递这些值，在最终部署服务器的部署 Shell 中导出大小写两套代理环境变量。未配置的 HTTP/HTTPS 代理保留远程已有值；配置代理或 `DEPLOY_NO_PROXY` 时，绕过列表自动包含 `localhost,127.0.0.1,::1`。本机健康检查仍使用 `--noproxy '*'`。这些变量不会自动注入业务容器，也不设置 SSH 跳板代理。
+
+**镜像拉取还需要 Docker daemon 代理。** Shell 中的 `export` 不会改变已运行的 Docker 服务。若服务器尚未配置，普通 Linux systemd Docker 可在 `/etc/systemd/system/docker.service.d/http-proxy.conf` 中设置（保留已有配置，按实际地址修改）：
+
+```ini
+[Service]
+Environment="HTTP_PROXY=http://127.0.0.1:7890"
+Environment="HTTPS_PROXY=http://127.0.0.1:7890"
+Environment="NO_PROXY=localhost,127.0.0.1,::1"
+```
+
+创建该目录后保存配置，在允许重启 Docker 的维护时间执行：
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart docker
+```
+
+已有 `daemon.json` 的代理配置优先于服务环境变量；Rootless Docker 使用用户级 systemd，路径和命令不同。参见 [Docker daemon 代理配置](https://docs.docker.com/engine/daemon/proxy)。CD 不自动修改或重启 Docker 服务，避免每次部署影响同机其他容器。仅设置 GitHub Variables 不能替代上述 daemon 配置。
+
 ## 目录
 
 ```text

@@ -15,8 +15,14 @@ PAYMENT_LOCK = 875211
 
 def create_payment_order(conn, tenant, data, snapshots):
     cfg = settings()
-    if not data.payer_address or data.payer_address == cfg.payment_receiver_address:
+    if not data.payer_address:
         raise Error("PAYMENT_ADDRESS_REQUIRED", "provide your own direct TRX sending address", 422)
+    if data.payer_address == cfg.payment_receiver_address:
+        raise Error(
+            "PAYMENT_PAYER_IS_RECEIVER",
+            "payer address must differ from the platform collection address",
+            422,
+        )
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (PAYMENT_LOCK,))
     cursor = one(
         conn,
