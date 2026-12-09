@@ -116,8 +116,8 @@ def menu_prices(tenant):
         f"<b>Bandwidth</b>: {prices['bandwidth_unit_trx']} TRX/Bandwidth</blockquote>",
     ]
     for quote in prices["energy_quotes"]:
-        lines.append(f"<b>{quote['units'] // 1000}k Energy / 1h</b>: {trx(quote['rental_sun'])} TRX")
-    lines.append("以上为基础租金，不含付款识别尾差；以下单报价为准。")
+        lines.append(f"<blockquote><b>{quote['units'] // 1000}k Energy / 1h</b>: {trx(quote['rental_sun'])} TRX")   
+    lines.append("<b>以上为基础租金,不含付款识别尾差,以下单报价为准</b></blockquote>")
     if not prices["one_hour_available"]:
         lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
     burn = prices.get("burn")
@@ -127,14 +127,13 @@ def menu_prices(tenant):
         lines.extend(
             [
                 "\n<b>🔥 直接燃烧 TRX</b>",
-                f"<blockquote><b>链上单价</b>：{trx(burn['energy_sun'])} TRX/Energy",
+                f"<blockquote><b>链上单价</b>:{trx(burn['energy_sun'])} TRX/Energy",
                 *[
-                    f"<b>消耗 {q['units'] // 1000}k Energy</b>：{trx(q['burn_sun'])} TRX"
+                    f"<b>{q['units'] // 1000}k Energy</b>={trx(q['burn_sun'])} TRX"
                     for q in prices["energy_quotes"]
                 ],
-                "</blockquote>",
-                "\n<b>仅计算能量费用，不含带宽等费用；实际交易能耗可能不同。</b>",
-                f"\n<b>查询时间</b>：{local_time(burn['observed_at'])}",
+                "<b>仅计算能量费用，不含带宽等费用,实际交易能耗可能不同</b></blockquote>",
+                f"<b>查询时间</b>：{local_time(burn['observed_at'])}",
             ]
         )
     return "\n".join(lines)
@@ -188,15 +187,14 @@ def handle(update):
                 draft = {}
             done(
                 (
-                    "欢迎使用 索尼克 Tron Energy|BandWith 租赁服务。"
-                    "<pre>链上支付</pre>"
-                    "<pre>自动发货</pre>"
+                    "欢迎使用 索尼克 Tron Energy|BandWith 租赁服务"
+                    "<i>链上支付 自动发货</i>"
                     if catalog.get("payments_enabled")
-                    else "欢迎使用 TronEnergy。下单后由运营人工核实审批。"
+                    else "欢迎使用 TronEnergy。下单后由运营人工核实审批"
                 )
                 + "\n\n"
                 + menu_prices(binding["tenant_id"])
-                + "\n/cancel 只退出当前输入，不取消订单。\n客服："
+                + "\n\n/cancel 只退出当前输入，不取消订单\n客服："
                 + settings().support_username,
                 MENU,
             )
