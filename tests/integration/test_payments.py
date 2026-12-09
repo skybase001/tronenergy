@@ -233,7 +233,7 @@ def test_scanner_records_and_resumes_without_broadcast(setup, monkeypatch, fault
                 conn.execute("UPDATE payment_scan_cursors SET last_block_id='previous'")
             block["block_header"]["raw_data"]["parentHash"] = "wrong"
         with pytest.raises(Error) as exc:
-            payment_worker.scan_one()
+            payment_worker.scan_batch()
         assert exc.value.code == (
             "PAYMENT_RESULT_MISSING" if fault == "missing_result" else "PAYMENT_CHAIN_DISCONTINUITY"
         )
@@ -243,8 +243,8 @@ def test_scanner_records_and_resumes_without_broadcast(setup, monkeypatch, fault
             assert one(conn, "SELECT status FROM payment_intents")["status"] == "WAITING"
         block["transactions"][0]["ret"] = [{"contractRet": "SUCCESS"}]
         block["block_header"]["raw_data"]["parentHash"] = "previous"
-    assert payment_worker.scan_one()
-    assert not payment_worker.scan_one()
+    assert payment_worker.scan_batch()
+    assert not payment_worker.scan_batch()
     with transaction() as conn:
         assert one(conn, "SELECT next_block FROM payment_scan_cursors")["next_block"] == 101
         assert one(conn, "SELECT status FROM payment_intents")["status"] == "PAID"
@@ -336,3 +336,156 @@ def test_payment_api_replay_and_tenant_isolation(setup, monkeypatch):
     assert client.get("/v1/orders/" + oid, headers=headers).json()["payment"]["payer_address"] == PAYER
     assert client.get("/v1/orders/" + oid, headers={**headers, "X-Tenant": "other"}).status_code == 404
     assert client.get("/v1/admin/payments/review", headers=headers).status_code == 403
+
+
+def empty_block(height, timestamp):
+    return {
+        "blockID": f"block{height}",
+        "block_header": {
+            "raw_data": {
+                "number": height,
+                "parentHash": f"block{height - 1}",
+                "timestamp": int(timestamp.timestamp() * 1000),
+            }
+        },
+    }
+
+
+def scanner_node(monkeypatch, head, fetch):
+    class Node:
+        def network_check(self):
+            pass
+
+        def account(self, address):
+            return {"address": address}
+
+        def call(self, method, payload=None, solid=False):
+            assert solid
+            if method == "getnowblock":
+                return {"block_header": {"raw_data": {"number": head}}}
+            assert method == "getblockbynum"
+            return fetch(payload["num"])
+
+    monkeypatch.setattr(payment_worker, "rpc", Node)
+
+
+def test_parallel_fetch_commits_in_order_and_respects_batch_limit(setup, monkeypatch):
+    from threading import Barrier, Event
+
+    monkeypatch.setenv("TE_PAYMENT_SCAN_CONCURRENCY", "4")
+    monkeypatch.setenv("TE_PAYMENT_SCAN_BATCH_SIZE", "4")
+    settings.cache_clear()
+    barrier, later_done = Barrier(4), Event()
+    fetched, committed = [], []
+    timestamp = now()
+
+    def fetch(height):
+        # A sequential implementation cannot pass this barrier.
+        barrier.wait(timeout=5)
+        if height == 100:
+            assert later_done.wait(timeout=5)
+        fetched.append(height)
+        if height == 103:
+            later_done.set()
+        return empty_block(height, timestamp + timedelta(seconds=height - 100))
+
+    original = payment_worker.commit_block
+
+    def commit(cfg, height, block):
+        result = original(cfg, height, block)
+        committed.append(height)
+        return result
+
+    monkeypatch.setattr(payment_worker, "commit_block", commit)
+    scanner_node(monkeypatch, 200, fetch)
+    assert payment_worker.scan_batch()
+    assert fetched.index(103) < fetched.index(100)
+    assert sorted(fetched) == committed == [100, 101, 102, 103]
+    with transaction() as conn:
+        cursor = one(conn, "SELECT * FROM payment_scan_cursors")
+        assert cursor["next_block"] == 104
+        assert cursor["last_block_id"] == "block103"
+
+
+@pytest.mark.parametrize("fault", ["rpc", "parent", "database"])
+def test_batch_failure_commits_prefix_and_resumes_without_skipping(setup, monkeypatch, fault):
+    payment = create()["payment"]
+    fetched = []
+    failed = True
+    original_expire = payment_worker.expire_payments
+
+    def fetch(height):
+        fetched.append(height)
+        if failed and height == 101 and fault == "rpc":
+            raise Error("RPC_UNAVAILABLE", "test RPC failure", 503, True)
+        block = empty_block(height, payment["expires_at"] + timedelta(seconds=height - 101))
+        if failed and height == 101 and fault == "parent":
+            block["block_header"]["raw_data"]["parentHash"] = "wrong-parent"
+        return block
+
+    def expire(conn, network, receiver, watermark):
+        original_expire(conn, network, receiver, watermark)
+        if failed and fault == "database" and watermark >= payment["expires_at"] - timedelta(milliseconds=1):
+            conn.execute("UPDATE payment_intents SET status='REVIEW'")
+            raise RuntimeError("simulated transaction failure")
+
+    monkeypatch.setattr(payment_worker, "expire_payments", expire)
+    scanner_node(monkeypatch, 102, fetch)
+    with pytest.raises((Error, RuntimeError)):
+        payment_worker.scan_batch()
+    with transaction() as conn:
+        assert one(conn, "SELECT next_block FROM payment_scan_cursors")["next_block"] == 101
+        assert one(conn, "SELECT status FROM payment_intents")["status"] == "WAITING"
+        assert one(conn, "SELECT status FROM reservations")["status"] == "HELD"
+    failed = False
+    fetched.clear()
+    assert payment_worker.scan_batch()
+    assert sorted(fetched) == [101, 102]
+    with transaction() as conn:
+        assert one(conn, "SELECT next_block FROM payment_scan_cursors")["next_block"] == 103
+        assert one(conn, "SELECT status FROM payment_intents")["status"] == "EXPIRED"
+    assert not payment_worker.scan_batch()
+
+
+def test_out_of_order_future_block_cannot_expire_on_time_payment(setup, monkeypatch):
+    from threading import Event
+
+    from tronpy.keys import to_hex_address
+
+    payment = create()["payment"]
+    later_received = Event()
+
+    def fetch(height):
+        block = empty_block(height, payment["expires_at"] + timedelta(seconds=2 * (height - 100) - 1))
+        if height == 101:
+            later_received.set()
+            return block
+        assert later_received.wait(timeout=5)
+        block["transactions"] = [
+            {
+                "txID": "timely-payment",
+                "ret": [{"contractRet": "SUCCESS"}],
+                "raw_data": {
+                    "contract": [
+                        {
+                            "type": "TransferContract",
+                            "parameter": {
+                                "value": {
+                                    "owner_address": to_hex_address(PAYER),
+                                    "to_address": to_hex_address(RECEIVER),
+                                    "amount": payment["expected_amount_sun"],
+                                }
+                            },
+                        }
+                    ]
+                },
+            }
+        ]
+        return block
+
+    scanner_node(monkeypatch, 101, fetch)
+    assert payment_worker.scan_batch()
+    with transaction() as conn:
+        assert one(conn, "SELECT status FROM payment_intents")["status"] == "PAID"
+        assert one(conn, "SELECT status FROM payment_transfers")["status"] == "MATCHED"
+        assert one(conn, "SELECT next_block FROM payment_scan_cursors")["next_block"] == 102

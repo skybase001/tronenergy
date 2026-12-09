@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     payment_scanner_max_lag_seconds: int = 180
     payment_max_order_sun: int = 100_000_000
     payment_poll_seconds: float = 3
+    payment_scan_concurrency: int = Field(default=4, ge=1, le=16)
+    payment_scan_batch_size: int = Field(default=16, ge=1, le=64)
 
     @model_validator(mode="after")
     def validate_runtime(self):

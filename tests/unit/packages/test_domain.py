@@ -23,3 +23,17 @@ def test_float_resource_amount_is_rejected():
 def test_mainnet_execution_requires_later_acceptance():
     with pytest.raises(ValidationError):
         Settings(network="mainnet", broadcasting_enabled=True, _env_file=None)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("payment_scan_concurrency", 0),
+        ("payment_scan_concurrency", 17),
+        ("payment_scan_batch_size", 0),
+        ("payment_scan_batch_size", 65),
+    ],
+)
+def test_payment_prefetch_limits(field, value):
+    with pytest.raises(ValidationError):
+        Settings(**{field: value}, _env_file=None)

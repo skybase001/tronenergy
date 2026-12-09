@@ -2,6 +2,7 @@
 
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from tronenergy_chain.rpc import rpc
@@ -48,7 +49,8 @@ def extract_transfers(block, network, receiver):
             }
 
 
-def scan_one():
+def scan_batch():
+    """Fetch a bounded batch concurrently; commit its contiguous prefix in height order."""
     cfg = settings()
     node = rpc()
     node.network_check()
@@ -72,14 +74,42 @@ def scan_one():
     height = cursor["next_block"]
     if height > head:
         return False
-    block = node.call("getblockbynum", {"num": height}, solid=True)
+    stop = min(head + 1, height + cfg.payment_scan_batch_size)
+    # httpx.Client supports sharing between threads; only RPC reads run in this pool.
+    executor = ThreadPoolExecutor(max_workers=cfg.payment_scan_concurrency, thread_name_prefix="payment-rpc")
+    futures = []
+    try:
+        for number in range(height, stop):
+            futures.append(executor.submit(node.call, "getblockbynum", {"num": number}, solid=True))
+        for number, future in zip(range(height, stop), futures, strict=True):
+            try:
+                block = future.result()
+                if not commit_block(cfg, number, block):
+                    # Another scanner advanced the cursor; start again from its persisted position.
+                    break
+            except Exception as exc:
+                log.warning(
+                    "payment_block_retry",
+                    extra={
+                        "block_number": number,
+                        "error_code": getattr(exc, "code", "INTERNAL"),
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                raise
+    finally:
+        # Do not keep fetching queued blocks after a gap/failure. In-flight RPCs have their own timeout.
+        for future in futures:
+            future.cancel()
+        executor.shutdown(wait=True, cancel_futures=True)
+    return True
+
+
+def commit_block(cfg, height, block):
+    """Commit one block atomically. No network I/O while holding database locks."""
     raw = block["block_header"]["raw_data"]
     if raw.get("number", 0) != height or not block.get("blockID"):
         raise Error("PAYMENT_BLOCK_MISMATCH", "unexpected block response", 503)
-    if cursor["last_block_id"] and raw.get("parentHash") != cursor["last_block_id"]:
-        raise Error(
-            "PAYMENT_CHAIN_DISCONTINUITY", "solidified parent hash changed; operator review required", 503
-        )
     transfers = list(extract_transfers(block, cfg.network, cfg.payment_receiver_address))
     block_time = datetime.fromtimestamp(raw["timestamp"] / 1000, timezone.utc)
     with transaction() as conn:
@@ -90,7 +120,11 @@ def scan_one():
             (cfg.network, cfg.payment_receiver_address),
         )
         if current["next_block"] != height:
-            return True
+            return False
+        if current["last_block_id"] and raw.get("parentHash") != current["last_block_id"]:
+            raise Error(
+                "PAYMENT_CHAIN_DISCONTINUITY", "solidified parent hash changed; operator review required", 503
+            )
         for transfer in transfers:
             record_transfer(conn, transfer)
         expire_payments(conn, cfg.network, cfg.payment_receiver_address, block_time)
@@ -140,7 +174,7 @@ def main():
         while True:
             scanned = False
             try:
-                scanned = scan_one()
+                scanned = scan_batch()
             except Exception as exc:
                 log.warning(
                     "payment_scan_retry",

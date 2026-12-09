@@ -46,11 +46,19 @@ TE_PAYMENT_MAX_WAITING=100
 TE_PAYMENT_SCANNER_MAX_LAG_SECONDS=180
 TE_PAYMENT_MAX_ORDER_SUN=100000000
 TE_PAYMENT_POLL_SECONDS=3
+TE_PAYMENT_SCAN_CONCURRENCY=4
+TE_PAYMENT_SCAN_BATCH_SIZE=16
 ```
 
 同时正确设置 `TE_NETWORK`、`TE_RPC_URL`、`TE_RPC_API_KEY`、`TE_GENESIS_BLOCK_ID` 和内部服务地址/Token。`TE_PAYMENT_MAX_ORDER_SUN` 限制基础租金，示例为 100 TRX，尾差另加。服务器时钟应同步。
 
 扫描起始高度只用于该网络/地址第一次初始化，重启沿用数据库游标。选择上线前的固化高度或更早高度，先启动监听并追平再收款。游标的区块时间落后超过阈值时拒绝创建新付款单。不要通过修改游标跳过未扫描区块。
+
+扫描采用**并行读取区块、按高度顺序入库**。`TE_PAYMENT_SCAN_CONCURRENCY` 控制同时读取的 RPC 数量（默认 4，范围 1～16）；`TE_PAYMENT_SCAN_BATCH_SIZE` 控制每批最多获取的区块数（默认 16，范围 1～64），不会请求超过本轮已固化链头的高度。两个值均设为 1 可恢复逐块串行扫描。
+
+每个区块单独提交事务，校验父区块、记录入账、处理到期并推进游标。后面的区块即使先返回，也必须等待前面的区块提交；遇到 RPC、区块校验或数据库错误，仅保留成功提交的连续前缀，下轮从失败高度恢复。预取但未入库的区块不会触发订单过期。多个扫描实例仍通过数据库锁和游标检查去重，不会将同一区块重复入账。
+
+每批处理后尝试交付一张已付款订单，再短暂等待进入下一批；追平后按 `TE_PAYMENT_POLL_SECONDS` 等待。并发不是每秒请求限额，RPC 出现限流时应调低并发和批大小。此次升级无需新增迁移，部署新镜像并重建 `payment-worker` 即可沿用现有游标，勿清空或手动跳过历史高度。
 
 收款地址必须预先激活且不是合约地址。监听不需要收款私钥，不负责归集或自动退款。原 signer 服务继续负责租赁交付签名。
 
@@ -120,7 +128,7 @@ docker compose --env-file .env -f deploy/compose/compose.yaml logs --since 10m p
 python -m pytest tests/unit tests/integration/test_payments.py -q
 ```
 
-日志事件：`payment_block_scanned`、`payment_scan_retry`、`payment_fulfillment_retry`。审计事件：`PAYMENT_CREATED`、`PAYMENT_CONFIRMED`、`PAYMENT_REVIEW`。
+日志事件：`payment_block_scanned`、`payment_block_retry`（含失败高度 `block_number` 和错误码）、`payment_scan_retry`、`payment_fulfillment_retry`。审计事件：`PAYMENT_CREATED`、`PAYMENT_CONFIRMED`、`PAYMENT_REVIEW`。
 
 数据库测试设置 `TE_TEST_DATABASE_URL` 到专用 PostgreSQL，每项测试使用独立 schema，不发送交易。覆盖预占、幂等、容量不足、地址/金额/网络不符、历史付款、重复扫描、过期、取消和付款后库存变化。
 
