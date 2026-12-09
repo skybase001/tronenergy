@@ -89,13 +89,13 @@ def payment_text(payment):
         "REVIEW": "待运营核实，请勿重复付款",
     }.get(payment["status"], payment["status"])
     return (
-        f"**付款状态**：{status}\n**网络**：{payment['network']} · 仅接受 TRX\n"
-        f"**付款地址**：{payment['payer_address']}\n**收款地址**：{payment['receiver_address']}\n"
-        f"**精确应付**：{trx(payment['expected_amount_sun'])} TRX\n"
-        f"**其中识别尾差**：{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX（计入实收）\n"
-        f"**付款截止**：{local_time(payment['expires_at'])}\n"
-        "仅待付款状态可付款。请从指定个人钱包一次性支付准确金额，不要四舍五入；不支持交易所提现、代付、分笔或 USDT。\n"
-        "链上确认后自动交付；迟到或金额不符需人工处理。"
+        f"<b>付款状态</b>:{status}\n<b>网络</b>:{payment['network']} · 仅接受 TRX\n"
+        f"<b>付款地址</b>:{payment['payer_address']}\n<b>收款地址</b>:{payment['receiver_address']}\n"
+        f"<b>精确应付</b>:{trx(payment['expected_amount_sun'])} TRX\n"
+        f"<b>其中识别尾差</b>:{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX(计入实收)\n"
+        f"<b>付款截止</b>:{local_time(payment['expires_at'])}\n"
+        "仅待付款状态可付款,请从指定个人钱包一次性支付准确金额,不要四舍五入,不支持交易所提现、代付、分笔或 USDT\n"
+        "链上确认后自动交付；迟到或金额不符需人工处理"
     )
 
 
@@ -112,11 +112,11 @@ def menu_prices(tenant):
         return "价格暂时无法获取，请稍后刷新首页。"
     lines = [
         "<b>💰 当前租赁价格 (每小时)</b>",
-        f"<blockquote><b>Energy</b>: {prices['energy_unit_trx']} TRX/Energy",
-        f"<b>Bandwidth</b>: {prices['bandwidth_unit_trx']} TRX/Bandwidth",
+        f"<blockquote><b>Energy</b>: {prices['energy_unit_trx']} TRX/Energy:>12",
+        f"<b>Bandwidth</b>: {prices['bandwidth_unit_trx']} TRX/Bandwidth:>12",
     ]
     for quote in prices["energy_quotes"]:
-        lines.append(f"<blockquote><b>{quote['units'] // 1000}k Energy / 1h</b>: {trx(quote['rental_sun'])} TRX")   
+        lines.append(f"<b>{quote['units'] // 1000}k Energy / 1h</b>: {trx(quote['rental_sun'])} TRX:>12")   
     lines.append("<b>以上为基础租金,不含付款识别尾差,以下单报价为准</b></blockquote>")
     if not prices["one_hour_available"]:
         lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
@@ -127,9 +127,9 @@ def menu_prices(tenant):
         lines.extend(
             [
                 "\n<b>🔥 直接燃烧 TRX</b>",
-                f"<blockquote><b>链上单价</b>:{trx(burn['energy_sun'])} TRX/Energy",
+                f"<blockquote><b>链上单价</b>:{trx(burn['energy_sun'])} TRX/Energy:>12",
                 *[
-                    f"<b>{q['units'] // 1000}k Energy</b>={trx(q['burn_sun'])} TRX"
+                    f"<b>{q['units'] // 1000}k Energy</b>={trx(q['burn_sun'])} TRX:>12"
                     for q in prices["energy_quotes"]
                 ],
                 "<b>仅计算能量费用，不含带宽等费用,实际交易能耗可能不同</b></blockquote>",
@@ -352,9 +352,9 @@ def handle(update):
             oid = result["order_id"]
             draft = {}
             done(
-                ("订单：" + oid + "\n" + payment_text(result["payment"]))
+                ("订单:" + oid + "\n" + payment_text(result["payment"]))
                 if result.get("payment")
-                else "订单已创建，待人工确认。\n订单："
+                else "订单已创建，待人工确认。\n订单"
                 + oid
                 + "\n请联系运营核实。此客户端不收款、不自动审批。",
                 [("查看订单", "order:" + oid)],
