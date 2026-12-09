@@ -38,9 +38,34 @@ class Settings(BaseSettings):
     poll_seconds: float = 3
     rate_per_minute: int = 120
     log_level: str = "INFO"
+    payments_enabled: bool = False
+    payment_receiver_address: str = ""
+    payment_start_block: int = -1
+    payment_ttl_seconds: int = 600
+    payment_max_waiting: int = 100
+    payment_scanner_max_lag_seconds: int = 180
+    payment_max_order_sun: int = 100_000_000
+    payment_poll_seconds: float = 3
 
     @model_validator(mode="after")
     def validate_runtime(self):
+        if self.payments_enabled:
+            from tronenergy_domain.models import address
+
+            address(self.payment_receiver_address)
+            if self.payment_start_block < 0 or not self.genesis_block_id:
+                raise ValueError("payments require a verified genesis block ID and an explicit start block")
+            if (
+                min(
+                    self.payment_ttl_seconds,
+                    self.payment_max_waiting,
+                    self.payment_scanner_max_lag_seconds,
+                    self.payment_max_order_sun,
+                    self.payment_poll_seconds,
+                )
+                <= 0
+            ):
+                raise ValueError("payment limits must be positive")
         if self.network == "mainnet" and (self.signing_enabled or self.broadcasting_enabled):
             raise ValueError("V1 mainnet execution is disabled until testnet acceptance")
         if self.price_per_million_unit_hour_sun <= 0 or self.quote_ttl_seconds <= 0:

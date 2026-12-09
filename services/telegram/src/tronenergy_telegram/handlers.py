@@ -16,6 +16,8 @@ MENU = [
     ("帮助 / 客服", "help"),
 ]
 STATES = {
+    "WAITING_PAYMENT": "待付款，资源已短期预占",
+    "PAYMENT_REVIEW": "付款异常，待运营核实",
     "PENDING_APPROVAL": "待人工确认，尚未分配资源",
     "RESERVED": "资源已预占，正在交付",
     "DELEGATING": "正在交付",
@@ -25,9 +27,15 @@ STATES = {
     "RECONCILING": "正在核验链上结果，请勿重复下单",
     "FAILED": "交付失败，请联系客服",
     "CANCELLED": "已取消",
-    "EXPIRED": "审批超时，请联系客服核实",
+    "EXPIRED": "订单已过期，请勿付款；如已付款请联系客服核实",
 }
 ERRORS = {
+    "INSUFFICIENT_CAPACITY": "当前资源池不足，未创建付款单，请稍后重试。",
+    "PAYMENT_ALREADY_PENDING": "你或该付款地址已有待付款单，请先完成或取消，使用 /orders 查看。",
+    "PAYMENT_QUEUE_FULL": "当前待付款订单较多，请稍后重试。",
+    "PAYMENT_AMOUNT_EXHAUSTED": "暂时无法分配唯一付款金额，请联系运营。",
+    "PAYMENT_LIMIT": "订单超过自动收款限额，请联系运营。",
+    "INVALID_PAYER": "请使用当前网络上已激活的个人钱包付款地址。",
     "QUOTE_EXPIRED": "报价已过期，请重新报价并确认",
     "APPROVAL_EXPIRED": "审批时间已过，请联系客服",
     "UNTRACKED_DELEGATION": "该地址已有委托需要核验，请联系客服",
@@ -57,7 +65,7 @@ def order_text(order, network):
         f"接收地址：{order['receiver']}",
         f"租期：{order['duration_seconds']} 秒",
         f"租金：{trx(order['price_sun'])} TRX",
-        f"审批截止：{local_time(order.get('approval_expires_at'))}",
+        *([] if order.get("payment") else [f"审批截止：{local_time(order.get('approval_expires_at'))}"]),
         f"交付时间：{local_time(order.get('delivered_at'))}",
         f"到期时间：{local_time(order.get('expires_at'))}",
         f"退款登记：{order.get('refund_status') or '无'}",
@@ -66,7 +74,29 @@ def order_text(order, network):
     for tx in order.get("transactions", []):
         if tx.get("txid"):
             lines.append(f"{tx['action']}：https://{host}/#/transaction/{tx['txid']}")
+    if order.get("payment"):
+        lines.append(payment_text(order["payment"]))
     return "\n".join(lines)
+
+
+def payment_text(payment):
+    status = {
+        "WAITING": "待付款",
+        "PAID": "到账已确认，等待交付",
+        "FULFILLED": "到账已确认，已安排交付",
+        "EXPIRED": "付款单已过期，请勿付款",
+        "CANCELLED": "付款单已取消，请勿付款",
+        "REVIEW": "待运营核实，请勿重复付款",
+    }.get(payment["status"], payment["status"])
+    return (
+        f"付款状态：{status}\n网络：{payment['network']} · 仅接受 TRX\n"
+        f"付款地址：{payment['payer_address']}\n收款地址：{payment['receiver_address']}\n"
+        f"精确应付：{trx(payment['expected_amount_sun'])} TRX\n"
+        f"其中识别尾差：{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX（计入实收）\n"
+        f"付款截止：{local_time(payment['expires_at'])}\n"
+        "仅待付款状态可付款。请从指定个人钱包一次性支付准确金额，不要四舍五入；不支持交易所提现、代付、分笔或 USDT。\n"
+        "链上确认后自动交付；迟到或金额不符需人工处理。"
+    )
 
 
 def address(value):
@@ -122,7 +152,12 @@ def handle(update):
         if command in ("/start", "/help", "help", "/cancel"):
             draft = {}
             done(
-                "欢迎使用 TronEnergy。下单后由运营人工核实审批。\n/cancel 只退出当前输入，不取消订单。\n客服："
+                (
+                    "欢迎使用 TronEnergy。按付款单精确支付 TRX，确认到账后自动交付。"
+                    if catalog.get("payments_enabled")
+                    else "欢迎使用 TronEnergy。下单后由运营人工核实审批。"
+                )
+                + "\n/cancel 只退出当前输入，不取消订单。\n客服："
                 + settings().support_username,
                 MENU,
             )
@@ -167,7 +202,7 @@ def handle(update):
             order = request("GET", "/v1/orders/" + oid)
             if kind == "cancel_order":
                 done(
-                    "确定取消这笔尚未审批的订单？\n" + oid,
+                    "确定取消这笔尚未交付的订单？取消后请勿再付款。\n" + oid,
                     [("确认取消", "confirm_cancel:" + oid), ("返回详情", "order:" + oid)],
                 )
             elif kind == "again":
@@ -192,7 +227,10 @@ def handle(update):
                     order = request("GET", "/v1/orders/" + oid)
                 draft = {}
                 buttons = [("刷新", "order:" + oid), ("再租一单", "again:" + oid)]
-                if order["status"] == "PENDING_APPROVAL":
+                if (
+                    order["status"] in ("PENDING_APPROVAL", "WAITING_PAYMENT")
+                    and (order.get("payment") or {}).get("status") != "PAID"
+                ):
                     buttons.append(("取消订单", "cancel_order:" + oid))
                 done(order_text(order, catalog["network"]), buttons, oid)
         elif command.startswith("duration:") and draft.get("state") == "duration":
@@ -210,8 +248,13 @@ def handle(update):
                 "quote",
             )
             draft.update(state="review", duration_seconds=duration, quote=quote)
+            next_step = (
+                "下一步填写付款地址；生成付款单时检查并预占资源。当前报价尚未预占库存。"
+                if catalog.get("payments_enabled")
+                else "下单后等待人工核实与资源分配；锁价不代表预占库存。"
+            )
             done(
-                f"请确认租赁\n资源：{draft['resource_type']}\n数量：{draft['target_units']:,}\n接收地址：{draft['receiver_address']}\n租期：{duration} 秒（交付后开始）\n租金：{trx(quote['price_sun'])} TRX\n报价截止：{local_time(quote['expires_at'])}\n下单后等待人工核实与资源分配；锁价不代表预占库存。",
+                f"请确认租赁\n资源：{draft['resource_type']}\n数量：{draft['target_units']:,}\n接收地址：{draft['receiver_address']}\n租期：{duration} 秒（交付后开始）\n租金：{trx(quote['price_sun'])} TRX\n报价截止：{local_time(quote['expires_at'])}\n{next_step}",
                 [("确认下单", "submit"), ("修改地址", "edit_address"), ("重新报价", "requote")],
             )
         elif command == "edit_address" and draft.get("state") == "review":
@@ -224,18 +267,53 @@ def handle(update):
                 "请选择租期，获取新报价。",
                 [(f"{d} 秒", f"duration:{d}") for d in catalog["duration_options"]],
             )
-        elif command == "submit" and draft.get("state") == "review":
+        elif command == "submit" and draft.get("state") == "review" and catalog.get("payments_enabled"):
+            draft["state"] = "payer"
+            done(
+                "请输入将用于支付 TRX 的个人钱包地址（可与资源接收地址不同）。\n"
+                "系统将生成精确付款金额，识别尾差最多 0.009999 TRX，计入实收。\n"
+                "此步骤不证明钱包所有权。不支持交易所提现或代付；生成付款单前请勿转账。"
+            )
+        elif draft.get("state") == "payer" and not command.startswith("/"):
+            draft["payer_address"] = address(text)
+            draft["quote"] = request(
+                "POST",
+                "/v1/quotes",
+                {
+                    "resource_type": draft["resource_type"],
+                    "target_units": draft["target_units"],
+                    "duration_seconds": draft["duration_seconds"],
+                },
+                "quote",
+            )
+            draft["state"] = "payment_review"
+            done(
+                f"付款地址：{draft['payer_address']}\n最新基础租金：{trx(draft['quote']['price_sun'])} TRX\n"
+                "最终应付包含识别尾差，创建付款单后显示；请先确认并获取付款信息。",
+                [("同意尾差并生成付款单", "pay_submit"), ("返回首页", "help")],
+            )
+        elif (command == "submit" and draft.get("state") == "review") or (
+            command == "pay_submit" and draft.get("state") == "payment_review"
+        ):
             # Server checks quote TTL on first attempt; replay must work after TTL expires.
             result = request(
                 "POST",
                 "/v1/orders",
-                {"quote_id": draft["quote"]["quote_id"], "receiver_address": draft["receiver_address"]},
+                {
+                    "quote_id": draft["quote"]["quote_id"],
+                    "receiver_address": draft["receiver_address"],
+                    **({"payer_address": draft["payer_address"]} if draft.get("payer_address") else {}),
+                },
                 "create",
             )
             oid = result["order_id"]
             draft = {}
             done(
-                "订单已创建，待人工确认。\n订单：" + oid + "\n请联系运营核实。此客户端不收款、不自动审批。",
+                ("订单：" + oid + "\n" + payment_text(result["payment"]))
+                if result.get("payment")
+                else "订单已创建，待人工确认。\n订单："
+                + oid
+                + "\n请联系运营核实。此客户端不收款、不自动审批。",
                 [("查看订单", "order:" + oid)],
                 oid,
             )

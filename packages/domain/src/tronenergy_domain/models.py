@@ -38,6 +38,7 @@ class QuoteInput(Input):
 class OrderInput(Input):
     quote_id: str
     receiver_address: Address
+    payer_address: Address | None = None
 
 
 class Reason(Input):

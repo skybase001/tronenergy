@@ -27,6 +27,7 @@ class JsonFormatter(logging.Formatter):
             "bot_id",
             "update_id",
             "status_code",
+            "block_number",
             "state",
         ):
             if hasattr(record, key):

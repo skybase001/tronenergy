@@ -11,10 +11,11 @@
 - [服务说明](services/README.md)
 - [Telegram 客户端设计](docs/telegram-client-v1.md)
 - [Telegram 配置、部署与验收](docs/telegram-client-operations.md)
+- [TRX 支付匹配、自动交付与部署](docs/payments/README.md)
 
 ## Telegram 客户端
 
-已实现邀请绑定、中文租赁向导、订单分页/详情/二次确认取消、资源查询、TRX / 白名单 TRC-20 费用估算和订单状态通知。订单仍由运营通过管理员 API **人工审批**；Bot 不持有管理员凭据，不自动收款、审批或退款。
+已实现邀请绑定、中文租赁向导、订单分页/详情/二次确认取消、资源查询、TRX / 白名单 TRC-20 费用估算和订单状态通知。默认仍由运营通过管理员 API 人工审批；开启 `TE_PAYMENTS_ENABLED` 后支持付款地址与精确 TRX 金额匹配、短期资源预占和确认到账后自动交付。Bot 不持有管理员凭据，异常款与退款由运营处理，详见支付 README。
 
 更新版本需先执行数据库迁移 `003_telegram.sql`。新订单默认锁价 30 分钟供人工审批；旧订单沿用原报价截止时间，不自动延长。新增字段与旧写入代码不兼容，部署时先停止旧应用，再迁移和启动新镜像。
 

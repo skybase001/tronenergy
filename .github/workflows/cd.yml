@@ -26,6 +26,7 @@ jobs:
           DEPLOY_COMPOSE_FILE: ${{ vars.DEPLOY_COMPOSE_FILE }}
           DEPLOY_ENV_FILE: ${{ vars.DEPLOY_ENV_FILE }}
           DEPLOY_TELEGRAM_ENABLED: ${{ vars.DEPLOY_TELEGRAM_ENABLED || 'false' }}
+          DEPLOY_PAYMENTS_ENABLED: ${{ vars.DEPLOY_PAYMENTS_ENABLED || 'false' }}
           DEPLOY_IMAGE: crpi-9jwlonaugv9hai08.cn-guangzhou.personal.cr.aliyuncs.com/snake-2001/tronenergy:sha-${{ github.sha }}
           SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
@@ -58,6 +59,7 @@ jobs:
           DEPLOY_ENV_FILE="${DEPLOY_ENV_FILE:-$(dirname "$DEPLOY_COMPOSE_FILE")/.env}"
           [[ "$DEPLOY_ENV_FILE" =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo '::error::Use an absolute environment file path without spaces.'; exit 1; }
           [[ "$DEPLOY_TELEGRAM_ENABLED" == true || "$DEPLOY_TELEGRAM_ENABLED" == false ]] || exit 1
+          [[ "$DEPLOY_PAYMENTS_ENABLED" == true || "$DEPLOY_PAYMENTS_ENABLED" == false ]] || exit 1
           ssh_dir="$(mktemp -d)"
           printf 'DEPLOY_SSH_DIR=%s\n' "$ssh_dir" >> "$GITHUB_ENV"
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
@@ -106,17 +108,21 @@ jobs:
             compose+=(--profile telegram)
             apps+=(telegram-service telegram-worker)
           fi
+          if [[ "$5" == true ]]; then
+            compose+=(--profile payments)
+            apps+=(payment-worker)
+          fi
           "${compose[@]}" config --quiet
           # Pull before stopping the running release.
           #"${compose[@]}" pull migrate "${apps[@]}"
           # Stop old writers before running migrations.
           "${compose[@]}" stop -t 60 "${apps[@]}"
-          #"${compose[@]}" run --rm --no-deps -T migrate
+          "${compose[@]}" run --rm --no-deps -T api-service python -m tronenergy_storage.migrate
           "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 "${apps[@]}"
           "${compose[@]}" ps "${apps[@]}"
           REMOTE
           } | ssh -F "$ssh_dir/config" deployment \
-            "bash -se -- '$DEPLOY_COMPOSE_FILE' '$DEPLOY_ENV_FILE' '$DEPLOY_IMAGE' '$DEPLOY_TELEGRAM_ENABLED'"
+            "bash -se -- '$DEPLOY_COMPOSE_FILE' '$DEPLOY_ENV_FILE' '$DEPLOY_IMAGE' '$DEPLOY_TELEGRAM_ENABLED' '$DEPLOY_PAYMENTS_ENABLED'"
       - name: Check API readiness
         shell: bash
         run: |

@@ -132,7 +132,8 @@ def test_order_replay_does_not_need_rpc(database, monkeypatch):
     assert rental.create(data, ("tenant", False), "request-key") == result
 
 
-def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypatch):
+@pytest.mark.parametrize("payments_enabled", [False, True])
+def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypatch, payments_enabled):
     assert bind(1, 1, invite("tenant", 1))
     catalog = {
         "network": "nile",
@@ -140,6 +141,7 @@ def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypa
         "min_target_units": 1,
         "max_target_units": 100000,
         "tokens": [],
+        "payments_enabled": payments_enabled,
     }
     posts = []
 
@@ -157,6 +159,21 @@ def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypa
                 "expires_at": (now() + timedelta(seconds=30)).isoformat(),
             }
         assert path == "/v1/orders"
+        if payments_enabled:
+            assert body["payer_address"] == "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+            return {
+                "order_id": "order",
+                "status": "WAITING_PAYMENT",
+                "payment": {
+                    "status": "WAITING",
+                    "network": "nile",
+                    "payer_address": body["payer_address"],
+                    "receiver_address": ADDRESS,
+                    "base_amount_sun": 1000,
+                    "expected_amount_sun": 1001,
+                    "expires_at": (now() + timedelta(minutes=10)).isoformat(),
+                },
+            }
         return {"order_id": "order", "status": "PENDING_APPROVAL"}
 
     monkeypatch.setattr(handlers, "api", backend)
@@ -198,7 +215,16 @@ def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypa
     send(4, "65000")
     click(5, "120 秒")
     event = click(6, "确认下单")
-    event["update_id"] = 7
+    if payments_enabled:
+        assert not [p for p, k in posts if p == "/v1/orders"]
+        send(7, "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb")
+        event = click(8, "同意尾差并生成付款单")
+        with transaction() as conn:
+            payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='update:123:8'")[
+                "payload"
+            ]
+            assert "精确应付：0.001001 TRX" in payload["text"]
+    event["update_id"] = 9
     ingest(event)
     worker.process_one()
     assert len([p for p, k in posts if p == "/v1/orders"]) == 1

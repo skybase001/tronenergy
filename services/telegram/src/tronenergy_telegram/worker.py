@@ -185,7 +185,15 @@ def track_one():
                 and 0 < (expiry - now()).total_seconds() <= 300
             )
             fingerprint = hashlib.sha256(
-                json.dumps([order["status"], order.get("version"), order.get("refund_status"), soon]).encode()
+                json.dumps(
+                    [
+                        order["status"],
+                        order.get("version"),
+                        order.get("refund_status"),
+                        (order.get("payment") or {}).get("status"),
+                        soon,
+                    ]
+                ).encode()
             ).hexdigest()
             done = (
                 order["status"] in ("COMPLETED", "CANCELLED", "EXPIRED", "FAILED")
@@ -196,6 +204,11 @@ def track_one():
                     message = (
                         "租赁即将在 5 分钟内到期" if soon else STATES.get(order["status"], order["status"])
                     )
+                    payment_status = (order.get("payment") or {}).get("status")
+                    if payment_status == "PAID":
+                        message = "付款已确认，正在安排资源交付，请勿重复付款。"
+                    elif payment_status == "REVIEW":
+                        message = "付款需要运营核实，请联系客服，勿重复付款。"
                     notify(
                         conn,
                         binding["user_id"],
