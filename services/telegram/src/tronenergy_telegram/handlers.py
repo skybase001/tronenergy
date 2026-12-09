@@ -111,29 +111,29 @@ def menu_prices(tenant):
     except RemoteError:
         return "价格暂时无法获取，请稍后刷新首页。"
     lines = [
-        "💰 当前租赁价格（按 1 小时）",
-        f"Energy：{prices['energy_unit_trx']} TRX/Energy",
-        f"Bandwidth：{prices['bandwidth_unit_trx']} TRX/Bandwidth",
+        "<b>💰 当前租赁价格 (每小时)</b>",
+        f"<blockquote><b>Energy</b>: {prices['energy_unit_trx']} TRX/Energy",
+        f"<b>Bandwidth</b>: {prices['bandwidth_unit_trx']} TRX/Bandwidth</blockquote>",
     ]
     for quote in prices["energy_quotes"]:
-        lines.append(f"{quote['units'] // 1000}k Energy / 1h：{trx(quote['rental_sun'])} TRX")
+        lines.append(f"<b>{quote['units'] // 1000}k Energy / 1h</b>: {trx(quote['rental_sun'])} TRX")
     lines.append("以上为基础租金，不含付款识别尾差；以下单报价为准。")
     if not prices["one_hour_available"]:
         lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
     burn = prices.get("burn")
     if burn is None:
-        lines.append("🔥 直接燃烧 TRX：链上单价暂不可用，请稍后刷新。")
+        lines.append("🔥 直接燃烧 TRX:链上单价暂不可用，请稍后刷新。")
     else:
         lines.extend(
             [
-                "🔥 无可用能量时，直接燃烧 TRX",
-                f"链上单价：{trx(burn['energy_sun'])} TRX/Energy",
+                "\n<b>🔥 直接燃烧 TRX</b>",
+                f"<blockquote><b>链上单价</b>：{trx(burn['energy_sun'])} TRX/Energy",
                 *[
-                    f"消耗 {q['units'] // 1000}k Energy：{trx(q['burn_sun'])} TRX"
+                    f"<b>消耗 {q['units'] // 1000}k Energy</b>：{trx(q['burn_sun'])} TRX</blockquote>"
                     for q in prices["energy_quotes"]
                 ],
-                "仅计算能量费用，不含带宽等费用；实际交易能耗可能不同。",
-                f"链上价格查询时间：{local_time(burn['observed_at'])}",
+                "\n<b>仅计算能量费用，不含带宽等费用；实际交易能耗可能不同。</b>",
+                f"\n<b>查询时间</b>：{local_time(burn['observed_at'])}",
             ]
         )
     return "\n".join(lines)
@@ -161,11 +161,11 @@ def handle(update):
             update,
             current,
             {},
-            "账户已停用，请联系客服。\n客服：" + settings().support_username,
+            "账户已停用，请联系客服。\n\n客服:" + settings().support_username,
         )
         return
     catalog = api(binding["tenant_id"], "GET", "/v1/catalog")
-    banner = f"🧪 <b>当前网络：</b><code>{catalog['network']}</code>\n\n"
+    banner = f"🧪 <b>当前网络:</b><code>{catalog['network']}</code>\n\n"
 
     def done(message, buttons=(), order_id=None):
         navigation = command in ("/start", "/help", "help", "/orders") or command.startswith(
@@ -187,7 +187,9 @@ def handle(update):
                 draft = {}
             done(
                 (
-                    "欢迎使用 索尼克Tron租赁机器人,链上支付后自动交付"
+                    "欢迎使用 索尼克 Tron Energy|BandWith 租赁服务。"
+                    "<pre>链上支付</pre>"
+                    "<pre>自动发货</pre>"
                     if catalog.get("payments_enabled")
                     else "欢迎使用 TronEnergy。下单后由运营人工核实审批。"
                 )
