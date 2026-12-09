@@ -89,7 +89,7 @@ def create_order(conn, tenant, data):
     return {"order_id": oid, "status": "PENDING_APPROVAL"}
 
 
-def approve(conn, oid, actor, data, snapshots):
+def approve(conn, oid, actor, data, snapshots, *, reserve_only=False):
     order = order_for(conn, oid)
     if order["status"] != "PENDING_APPROVAL":
         raise Error("INVALID_STATE", "order cannot be approved")
@@ -115,7 +115,7 @@ def approve(conn, oid, actor, data, snapshots):
         duplicate = one(
             conn,
             """SELECT id FROM orders WHERE pool_id=%s AND receiver=%s AND resource_type=%s
-                                AND status IN ('RESERVED','DELEGATING','ACTIVE','RECLAIMING','RECONCILING')""",
+                                AND status IN ('WAITING_PAYMENT','RESERVED','DELEGATING','ACTIVE','RECLAIMING','RECONCILING')""",
             (pool["id"], order["receiver"], order["resource_type"]),
         )
         if duplicate or snap["max_delegatable_sun"] - held < order["stake_sun"]:
@@ -123,12 +123,15 @@ def approve(conn, oid, actor, data, snapshots):
         conn.execute("UPDATE pools SET version=version+1 WHERE id=%s", (pool["id"],))
         conn.execute(
             "UPDATE orders SET pool_id=%s,settlement_reference=%s WHERE id=%s",
-            (pool["id"], data.settlement_reference, oid),
+            (pool["id"], None if reserve_only else data.settlement_reference, oid),
         )
         conn.execute(
             "INSERT INTO reservations VALUES (%s,%s,%s,%s,'HELD')",
             (oid, pool["id"], order["resource_type"], order["stake_sun"]),
         )
+        if reserve_only:
+            transition(conn, order, "WAITING_PAYMENT", actor)
+            return {"order_id": oid, "status": "WAITING_PAYMENT"}
         conn.execute(
             "INSERT INTO outbox_tasks(id,order_id,action) VALUES (%s,%s,'DELEGATE')", (identifier(), oid)
         )
@@ -140,7 +143,15 @@ def approve(conn, oid, actor, data, snapshots):
 def cancel(conn, oid, tenant, reason):
     order = order_for(conn, oid, tenant)
     # RESERVED cannot be cancelled: it may already have a transaction under construction.
-    if order["status"] != "PENDING_APPROVAL":
+    if order["status"] == "WAITING_PAYMENT":
+        payment = one(conn, "SELECT * FROM payment_intents WHERE order_id=%s FOR UPDATE", (oid,))
+        if payment and payment["status"] == "PAID":
+            raise Error("INVALID_STATE", "confirmed payment cannot be cancelled")
+        conn.execute(
+            "UPDATE payment_intents SET status='CANCELLED' WHERE order_id=%s AND status='WAITING'", (oid,)
+        )
+        conn.execute("UPDATE reservations SET status='RELEASED' WHERE order_id=%s", (oid,))
+    elif order["status"] != "PENDING_APPROVAL":
         raise Error("INVALID_STATE", "only unapproved orders can be cancelled")
     transition(conn, order, "CANCELLED", tenant, {"reason": reason})
     return {"order_id": oid, "status": "CANCELLED"}

@@ -51,6 +51,11 @@ services:
   observer-worker:
     <<: *app
     command: ["python", "-m", "tronenergy_observer.worker"]
+  payment-worker:
+    <<: *app
+    profiles: [payments]
+    restart: on-failure
+    command: ["python", "-m", "tronenergy_rental.payment_worker"]
 
 secrets:
   tron_testnet_key:

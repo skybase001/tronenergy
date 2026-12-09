@@ -98,20 +98,44 @@ def quote(data: QuoteInput, user=Depends(identity), idempotency_key: str = Heade
 
 @app.post("/v1/orders", status_code=202)
 def create(data: OrderInput, user=Depends(identity), idempotency_key: str = Header(default="")):
-    replay = replay_result(user[0], "orders", idempotency_key, data.model_dump())
+    replay = replay_result(user[0], "orders", idempotency_key, data.model_dump(exclude_none=True))
     if replay is not None:
         return replay
     account = chain("GET", "accounts/" + data.receiver_address)["account"]
     if not account.get("address") or account.get("type") == "Contract":
         raise Error("INVALID_RECEIVER", "receiver must be an activated external account", 422)
+    snapshots = []
+    if settings().payments_enabled:
+        if not data.payer_address:
+            raise Error("PAYMENT_ADDRESS_REQUIRED", "provide a TRX payment address", 422)
+        payer = chain("GET", "accounts/" + data.payer_address)["account"]
+        if not payer.get("address") or payer.get("type") == "Contract":
+            raise Error("INVALID_PAYER", "use an activated personal wallet", 422)
+        with transaction() as conn:
+            quote_row = one(
+                conn,
+                "SELECT resource_type FROM quotes WHERE id=%s AND tenant_id=%s",
+                (data.quote_id, user[0]),
+            )
+        if not quote_row:
+            raise Error("NOT_FOUND", "quote not found", 404)
+        snapshots = chain("GET", "capacity/" + quote_row["resource_type"])
+        for snapshot in snapshots:
+            snapshot["observed_at"] = datetime.fromisoformat(snapshot["observed_at"])
+    from .payments import create_payment_order
+
     with transaction() as conn:
         return idem(
             conn,
             user[0],
             "orders",
             idempotency_key,
-            data.model_dump(),
-            lambda: create_order(conn, user[0], data),
+            data.model_dump(exclude_none=True),
+            lambda: (
+                create_payment_order(conn, user[0], data, snapshots)
+                if settings().payments_enabled
+                else create_order(conn, user[0], data)
+            ),
         )
 
 
@@ -124,6 +148,7 @@ def get_order(oid: str, user=Depends(identity)):
         order["transactions"] = conn.execute(
             "SELECT action,status,txid FROM chain_operations WHERE order_id=%s", (oid,)
         ).fetchall()
+        order["payment"] = one(conn, "SELECT * FROM payment_intents WHERE order_id=%s", (oid,))
         return order
 
 
@@ -336,5 +361,23 @@ def catalog(user=Depends(identity)):
         "max_target_units": 9_000_000_000_000_000,
         "approval_ttl_seconds": cfg.approval_ttl_seconds,
         "tokens": cfg.token_metadata,
-        "manual_approval": True,
+        "manual_approval": not cfg.payments_enabled,
+        "payments_enabled": cfg.payments_enabled,
+        "payment_asset": "TRX" if cfg.payments_enabled else None,
     }
+
+
+@app.get("/v1/admin/payments/review")
+def payment_review(actor=Depends(admin), limit: int = Query(default=50, ge=1, le=100)):
+    with transaction() as conn:
+        return {
+            "transfers": conn.execute(
+                "SELECT * FROM payment_transfers WHERE status='REVIEW' ORDER BY created_at DESC LIMIT %s",
+                (limit,),
+            ).fetchall(),
+            "payments": conn.execute(
+                "SELECT * FROM payment_intents WHERE status='REVIEW' ORDER BY created_at DESC LIMIT %s",
+                (limit,),
+            ).fetchall(),
+            "scanner": conn.execute("SELECT * FROM payment_scan_cursors").fetchall(),
+        }
