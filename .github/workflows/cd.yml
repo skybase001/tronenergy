@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: tronenergy-deployment
@@ -17,9 +18,12 @@ jobs:
     steps:
       - name: Deploy TronEnergy with Docker Compose
         env:
+          IMAGE_PULL_SOURCE: ${{ vars.IMAGE_PULL_SOURCE || 'aliyun' }}
           REGISTRY_HOST: crpi-9jwlonaugv9hai08.cn-guangzhou.personal.cr.aliyuncs.com
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
           DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
@@ -38,6 +42,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          case "$IMAGE_PULL_SOURCE" in
+            aliyun) ;;
+            ghcr)
+              REGISTRY_HOST=ghcr.io
+              REGISTRY_USERNAME="$GHCR_USERNAME"
+              REGISTRY_PASSWORD="$GHCR_TOKEN"
+              DEPLOY_IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA}"
+              ;;
+            *) echo "::error::IMAGE_PULL_SOURCE must be aliyun or ghcr."; exit 1 ;;
+          esac
+          unset GHCR_TOKEN
           for name in REGISTRY_USERNAME REGISTRY_PASSWORD DEPLOY_HOST DEPLOY_USER DEPLOY_COMPOSE_FILE SSH_PRIVATE_KEY SSH_KNOWN_HOSTS BASTION_HOST BASTION_USER BASTION_SSH_PRIVATE_KEY BASTION_SSH_KNOWN_HOSTS; do
             if [[ -z "${!name}" ]]; then
               echo "::error::Configure $name in repository Actions variables/secrets."
@@ -114,6 +129,7 @@ jobs:
           fi
           "${compose[@]}" config --quiet
           # Pull before stopping the running release.
+          "${compose[@]}" pull "${apps[@]}"
           "${compose[@]}" stop -t 60 "${apps[@]}"
           "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 "${apps[@]}"
           "${compose[@]}" ps "${apps[@]}"

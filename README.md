@@ -47,6 +47,32 @@ python -m pytest -q
 
 也可使用 deploy/compose/compose.yaml 启动开发环境；签名禁用时配置空的 config/local/signer.key 即可。不要提交私钥。
 
+## CI 镜像发布
+
+在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 中设置 `IMAGE_PUSH_TARGET`：
+
+| 值 | 推送目标 |
+|---|---|
+| `aliyun` | 仅阿里云 |
+| `ghcr` | 仅 GHCR |
+| `both`（未设置时默认） | 两个仓库 |
+
+变量值使用小写，其他值会导致 CI 校验失败。每个选中的仓库均发布 `latest` 和 `sha-<提交SHA>`；GHCR 路径为 `ghcr.io/<仓库所有者>/<仓库名>`（小写）。仅独立 CI 的 push 和手动运行发布镜像，PR 不推送。
+
+阿里云使用 `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` Secrets；GHCR 使用内置 `GITHUB_TOKEN`。选择 `ghcr` 时不会登录阿里云，也不需要阿里云仓库凭据。
+
+CD 使用独立仓库变量 `IMAGE_PULL_SOURCE` 选择拉取来源：`aliyun`（默认）或 `ghcr`。登录凭据和镜像地址随来源切换，固定拉取当前提交的 `sha-<提交SHA>`，并在拉取成功后才停止旧服务。GHCR 拉取使用本次工作流的 `GITHUB_TOKEN` 和 `packages: read` 权限，临时登录配置在部署结束后清理。
+
+常用组合：
+
+| `IMAGE_PUSH_TARGET` | `IMAGE_PULL_SOURCE` | 行为 |
+|---|---|---|
+| `aliyun` | `aliyun` | 推送并从阿里云部署 |
+| `ghcr` | `ghcr` | 推送并从 GHCR 部署 |
+| `both` | `aliyun` 或 `ghcr` | 两边推送，从指定仓库部署 |
+
+拉取来源必须包含在推送目标中，不匹配时 CI 提前报错。GHCR-only 模式现在也会执行 CD。若 GHCR 包已有独立权限设置，需允许当前仓库的 Actions 读取和写入该包。
+
 ## 目录
 
 ```text
