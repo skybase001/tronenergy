@@ -24,6 +24,19 @@ def estimate_transfer(data: TransferInput):
     return estimate(rpc(), data)
 
 
+@app.get("/internal/resource-prices", dependencies=[Depends(internal)])
+def resource_prices():
+    from tronenergy_domain.models import Error
+
+    node = rpc()
+    node.network_check()
+    params = {p["key"]: p.get("value") for p in node.call("getchainparameters")["chainParameter"]}
+    energy, bandwidth = params.get("getEnergyFee"), params.get("getTransactionFee")
+    if any(type(value) is not int or value < 0 for value in (energy, bandwidth)):
+        raise Error("RESOURCE_PRICE_UNAVAILABLE", "resource burn prices unavailable", 503, True)
+    return {"energy_sun": energy, "bandwidth_sun": bandwidth, "observed_at": now().isoformat()}
+
+
 @app.post("/internal/quote", dependencies=[Depends(internal)])
 def quote(data: QuoteInput):
     with transaction() as conn:

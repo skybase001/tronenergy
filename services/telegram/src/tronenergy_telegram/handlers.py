@@ -59,16 +59,16 @@ def local_time(value):
 
 def order_text(order, network):
     lines = [
-        f"订单：{order['id']}",
+        f"**订单号**：{order['id']}",
         STATES.get(order["status"], order["status"]),
-        f"资源：{order['resource_type']} · {order['target_units']:,}",
-        f"接收地址：{order['receiver']}",
-        f"租期：{order['duration_seconds']} 秒",
-        f"租金：{trx(order['price_sun'])} TRX",
-        *([] if order.get("payment") else [f"审批截止：{local_time(order.get('approval_expires_at'))}"]),
-        f"交付时间：{local_time(order.get('delivered_at'))}",
-        f"到期时间：{local_time(order.get('expires_at'))}",
-        f"退款登记：{order.get('refund_status') or '无'}",
+        f"**资源类型**：{order['resource_type']} · {order['target_units']:,}",
+        f"**接收地址**：{order['receiver']}",
+        f"**租期**：{order['duration_seconds']} 秒",
+        f"**租金**：{trx(order['price_sun'])} TRX",
+        *([] if order.get("payment") else [f"**审批截止**：{local_time(order.get('approval_expires_at'))}"]),
+        f"**交付时间**：{local_time(order.get('delivered_at'))}",
+        f"**到期时间**：{local_time(order.get('expires_at'))}",
+        f"**退款登记**：{order.get('refund_status') or '无'}",
     ]
     host = {"nile": "nile.tronscan.org", "shasta": "shasta.tronscan.org", "mainnet": "tronscan.org"}[network]
     for tx in order.get("transactions", []):
@@ -89,11 +89,11 @@ def payment_text(payment):
         "REVIEW": "待运营核实，请勿重复付款",
     }.get(payment["status"], payment["status"])
     return (
-        f"付款状态：{status}\n网络：{payment['network']} · 仅接受 TRX\n"
-        f"付款地址：{payment['payer_address']}\n收款地址：{payment['receiver_address']}\n"
-        f"精确应付：{trx(payment['expected_amount_sun'])} TRX\n"
-        f"其中识别尾差：{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX（计入实收）\n"
-        f"付款截止：{local_time(payment['expires_at'])}\n"
+        f"**付款状态**：{status}\n**网络**：{payment['network']} · 仅接受 TRX\n"
+        f"**付款地址**：{payment['payer_address']}\n**收款地址**：{payment['receiver_address']}\n"
+        f"**精确应付**：{trx(payment['expected_amount_sun'])} TRX\n"
+        f"**其中识别尾差**：{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX（计入实收）\n"
+        f"**付款截止**：{local_time(payment['expires_at'])}\n"
         "仅待付款状态可付款。请从指定个人钱包一次性支付准确金额，不要四舍五入；不支持交易所提现、代付、分笔或 USDT。\n"
         "链上确认后自动交付；迟到或金额不符需人工处理。"
     )
@@ -103,6 +103,40 @@ def address(value):
     if not is_base58check_address(value):
         raise ValueError("地址格式不正确，请输入完整 TRON 地址")
     return value
+
+
+def menu_prices(tenant):
+    try:
+        prices = api(tenant, "GET", "/v1/pricing")
+    except RemoteError:
+        return "价格暂时无法获取，请稍后刷新首页。"
+    lines = [
+        "💰 当前租赁价格（按 1 小时）",
+        f"Energy：{prices['energy_unit_trx']} TRX/Energy",
+        f"Bandwidth：{prices['bandwidth_unit_trx']} TRX/Bandwidth",
+    ]
+    for quote in prices["energy_quotes"]:
+        lines.append(f"{quote['units'] // 1000}k Energy / 1h：{trx(quote['rental_sun'])} TRX")
+    lines.append("以上为基础租金，不含付款识别尾差；以下单报价为准。")
+    if not prices["one_hour_available"]:
+        lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
+    burn = prices.get("burn")
+    if burn is None:
+        lines.append("🔥 直接燃烧 TRX：链上单价暂不可用，请稍后刷新。")
+    else:
+        lines.extend(
+            [
+                "🔥 无可用能量时，直接燃烧 TRX",
+                f"链上单价：{trx(burn['energy_sun'])} TRX/Energy",
+                *[
+                    f"消耗 {q['units'] // 1000}k Energy：{trx(q['burn_sun'])} TRX"
+                    for q in prices["energy_quotes"]
+                ],
+                "仅计算能量费用，不含带宽等费用；实际交易能耗可能不同。",
+                f"链上价格查询时间：{local_time(burn['observed_at'])}",
+            ]
+        )
+    return "\n".join(lines)
 
 
 def handle(update):
@@ -153,10 +187,12 @@ def handle(update):
                 draft = {}
             done(
                 (
-                    "欢迎使用 TronEnergy。按付款单精确支付 TRX，确认到账后自动交付。"
+                    "欢迎使用 索尼克Tron租赁机器人,链上支付后自动交付"
                     if catalog.get("payments_enabled")
                     else "欢迎使用 TronEnergy。下单后由运营人工核实审批。"
                 )
+                + "\n\n"
+                + menu_prices(binding["tenant_id"])
                 + "\n/cancel 只退出当前输入，不取消订单。\n客服："
                 + settings().support_username,
                 MENU,

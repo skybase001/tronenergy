@@ -89,7 +89,12 @@ def test_auto_registration_identity_and_revocation(database):
 
 
 def test_start_registers_without_invitation(database, monkeypatch):
-    monkeypatch.setattr(handlers, "api", lambda *args: {"network": "nile"})
+    def menu_api(tenant, method, path):
+        if path == "/v1/pricing":
+            raise RemoteError("BACKEND_UNAVAILABLE", True)
+        return {"network": "nile"}
+
+    monkeypatch.setattr(handlers, "api", menu_api)
     ingest(message())
     assert worker.process_one()
     with transaction() as conn:
@@ -259,7 +264,7 @@ def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypa
             payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='update:123:8'")[
                 "payload"
             ]
-            assert "精确应付：0.001001 TRX" in payload["text"]
+            assert "精确应付：0.001001 TRX" in payload["text"].replace("**", "")
     event["update_id"] = 9
     ingest(event)
     worker.process_one()
@@ -420,7 +425,13 @@ def test_estimate_failure_releases_queued_cancel(database, monkeypatch):
         )
     ingest(message(update_id=1, text="1"))
     ingest(message(update_id=2, text="/cancel"))
-    monkeypatch.setattr(handlers, "api", lambda *args: {"network": "nile"})
+
+    def menu_api(tenant, method, path):
+        if path == "/v1/pricing":
+            raise RemoteError("BACKEND_UNAVAILABLE", True)
+        return {"network": "nile"}
+
+    monkeypatch.setattr(handlers, "api", menu_api)
 
     def fail(*args):
         raise RemoteError("RPC_REJECTED", True, "rpc-request")
@@ -452,7 +463,13 @@ def test_old_navigation_preserves_current_wizard(database, monkeypatch):
         )
         payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='old-menu'")["payload"]
     before = session(1)
-    monkeypatch.setattr(handlers, "api", lambda *args: {"network": "nile"})
+
+    def menu_api(tenant, method, path):
+        if path == "/v1/pricing":
+            raise RemoteError("BACKEND_UNAVAILABLE", True)
+        return {"network": "nile"}
+
+    monkeypatch.setattr(handlers, "api", menu_api)
     monkeypatch.setattr(worker, "telegram", lambda *args: True)
     for i, index in enumerate([0, 0, 1], 1):
         ingest(
@@ -471,3 +488,36 @@ def test_old_navigation_preserves_current_wizard(database, monkeypatch):
         assert after["version"] == before["version"]
         assert after["draft"] == before["draft"]
         assert after["expires_at"] == before["expires_at"]
+
+
+def test_home_menu_displays_rental_and_burn_prices(database, monkeypatch):
+    assert bind(1, 1, invite("tenant"))
+    paths = []
+
+    def backend(tenant, method, path):
+        paths.append(path)
+        assert method == "GET"
+        if path == "/v1/catalog":
+            return {"network": "nile", "payments_enabled": True}
+        assert path == "/v1/pricing"
+        return {
+            "energy_unit_trx": "0.000001",
+            "bandwidth_unit_trx": "0.000001",
+            "one_hour_available": True,
+            "energy_quotes": [
+                {"units": 65000, "rental_sun": 65000, "burn_sun": 6500000},
+                {"units": 131000, "rental_sun": 131000, "burn_sun": 13100000},
+            ],
+            "burn": {"energy_sun": 100, "observed_at": now().isoformat()},
+        }
+
+    monkeypatch.setattr(handlers, "api", backend)
+    ingest(message(update_id=1, text="/start"))
+    assert worker.process_one()
+    with transaction() as conn:
+        payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='update:123:1'")["payload"]
+        assert "65k Energy / 1h：0.065 TRX" in payload["text"]
+        assert "消耗 131k Energy：13.1 TRX" in payload["text"]
+        assert payload["reply_markup"]["inline_keyboard"]
+        assert one(conn, "SELECT status FROM telegram_updates")["status"] == "DONE"
+    assert paths == ["/v1/catalog", "/v1/pricing"]

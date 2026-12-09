@@ -50,7 +50,7 @@ def trx(sun):
 def api(tenant, method, path, body=None, key=""):
     # Deliberately closed surface: no admin/internal/signing endpoint can be called.
     if not re.fullmatch(
-        r"/v1/(catalog|quotes|orders(?:/[a-zA-Z0-9-]+(?:/cancel)?)?(?:\?limit=5&offset=[0-9]+)?|accounts/[a-zA-Z0-9]+/resources|estimates/transfers)",
+        r"/v1/(catalog|pricing|quotes|orders(?:/[a-zA-Z0-9-]+(?:/cancel)?)?(?:\?limit=5&offset=[0-9]+)?|accounts/[a-zA-Z0-9]+/resources|estimates/transfers)",
         path,
     ):
         raise ValueError("unsupported customer endpoint")

@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+import httpx
 from fastapi import Depends, Header, Query
 from psycopg.errors import UniqueViolation
 from tronenergy_domain.client import call
@@ -364,6 +365,36 @@ def catalog(user=Depends(identity)):
         "manual_approval": not cfg.payments_enabled,
         "payments_enabled": cfg.payments_enabled,
         "payment_asset": "TRX" if cfg.payments_enabled else None,
+    }
+
+
+@app.get("/v1/pricing")
+def pricing(user=Depends(identity)):
+    from decimal import Decimal
+
+    cfg = settings()
+    unit_trx = format(Decimal(cfg.price_per_million_unit_hour_sun) / Decimal(1_000_000_000_000), "f")
+    burn = None
+    try:
+        burn = chain("GET", "resource-prices")
+    except (Error, httpx.HTTPError, ValueError):
+        # A chain outage must not hide configured rental prices or block menu navigation.
+        pass
+    return {
+        "network": cfg.network,
+        "rental_duration_seconds": 3600,
+        "one_hour_available": 3600 in cfg.duration_options,
+        "energy_unit_trx": unit_trx,
+        "bandwidth_unit_trx": unit_trx,
+        "energy_quotes": [
+            {
+                "units": units,
+                "rental_sun": ceil_div(units * cfg.price_per_million_unit_hour_sun, 1_000_000),
+                "burn_sun": units * burn["energy_sun"] if burn is not None else None,
+            }
+            for units in (65000, 131000)
+        ],
+        "burn": burn,
     }
 
 

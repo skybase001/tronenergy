@@ -83,6 +83,10 @@ CD 新增仓库变量 `DEPLOY_PAYMENTS_ENABLED=true`，并要求服务器 `TE_PA
 
 ## Telegram 与 API
 
+首页菜单显示 Energy / Bandwidth 的一小时租赁单价，以及 65k、131k Energy 的一小时基础租金。两种资源目前共用 `TE_PRICE_PER_MILLION_UNIT_HOUR_SUN`，单位报价按 TRX 显示，套餐基础租金按原报价公式向上取整到 SUN，不含付款识别尾差。若未开放 3600 秒租期，会标记这些价格仅供参考。
+
+菜单通过客户接口 `GET /v1/pricing` 获取价格。每次打开首页，从当前配置网络读取 `getEnergyFee`，计算完全没有可用能量时消耗 65k / 131k Energy 的燃烧 TRX 费用；这是消耗成本，不是每小时费用，也不是 USDT 转账的固定费用，不含带宽和其他费用。显示链上查询时间，不使用固定主网价格。链上失败时保留基础租金并显示燃烧价格暂不可用，价格接口失败也不会阻止菜单导航。
+
 开启后 `/v1/catalog` 返回 `payments_enabled=true`。现有注册/邀请/客户认证逻辑不变。机器人引导用户填写付款地址并确认尾差，创建付款单后显示准确金额；`/orders` 可查询付款信息和状态，到账及租赁进度沿用订单通知。
 
 创建接口仍为 `POST /v1/orders`，需客户 `X-API-Key` 与 `Idempotency-Key`：
