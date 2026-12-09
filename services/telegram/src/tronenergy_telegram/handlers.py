@@ -112,12 +112,14 @@ def menu_prices(tenant):
         return "价格暂时无法获取，请稍后刷新首页。"
     lines = [
         "<b>💰 当前租赁价格 (每小时)</b>",
-        f"<blockquote><b>Energy</b>: {prices['energy_unit_trx']} TRX/Energy:>12",
+        "---------",
+        "<pre>"
+        f"<b>Energy</b>: {prices['energy_unit_trx']} TRX/Energy:>12 ",
         f"<b>Bandwidth</b>: {prices['bandwidth_unit_trx']} TRX/Bandwidth:>12",
     ]
     for quote in prices["energy_quotes"]:
         lines.append(f"<b>{quote['units'] // 1000}k Energy / 1h</b>: {trx(quote['rental_sun'])} TRX:>12")   
-    lines.append("<b>以上为基础租金,不含付款识别尾差,以下单报价为准</b></blockquote>")
+    lines.append("<b>以上为基础租金,不含付款识别尾差,以下单报价为准</b></pre>")
     if not prices["one_hour_available"]:
         lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
     burn = prices.get("burn")
@@ -126,14 +128,16 @@ def menu_prices(tenant):
     else:
         lines.extend(
             [
-                "\n<b>🔥 直接燃烧 TRX</b>",
-                f"<blockquote><b>链上单价</b>:{trx(burn['energy_sun'])} TRX/Energy:>12",
+                "<b>🔥 直接燃烧 TRX</b>",
+                "---------",
+                "<pre>",
+                f"<b>链上单价</b>:{trx(burn['energy_sun'])} TRX/Energy:>12",
                 *[
                     f"<b>{q['units'] // 1000}k Energy</b>={trx(q['burn_sun'])} TRX:>12"
                     for q in prices["energy_quotes"]
                 ],
-                "<b>仅计算能量费用，不含带宽等费用,实际交易能耗可能不同</b></blockquote>",
-                f"<b>查询时间</b>：{local_time(burn['observed_at'])}",
+                "<b>仅计算能量费用，不含带宽等费用,实际交易能耗可能不同</b></pre>",
+                f"\n<b>查询时间</b>：{local_time(burn['observed_at'])}",
             ]
         )
     return "\n".join(lines)
