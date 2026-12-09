@@ -129,9 +129,10 @@ def menu_prices(tenant):
                 "\n<b>🔥 直接燃烧 TRX</b>",
                 f"<blockquote><b>链上单价</b>：{trx(burn['energy_sun'])} TRX/Energy",
                 *[
-                    f"<b>消耗 {q['units'] // 1000}k Energy</b>：{trx(q['burn_sun'])} TRX</blockquote>"
+                    f"<b>消耗 {q['units'] // 1000}k Energy</b>：{trx(q['burn_sun'])} TRX"
                     for q in prices["energy_quotes"]
                 ],
+                "</blockquote>",
                 "\n<b>仅计算能量费用，不含带宽等费用；实际交易能耗可能不同。</b>",
                 f"\n<b>查询时间</b>：{local_time(burn['observed_at'])}",
             ]
