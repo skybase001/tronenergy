@@ -113,7 +113,7 @@ def menu_prices(tenant):
     lines = [
         "<b>💰 当前租赁价格 (每小时)</b>",
         f"<blockquote><b>Energy</b>: {prices['energy_unit_trx']} TRX/Energy",
-        f"<b>Bandwidth</b>: {prices['bandwidth_unit_trx']} TRX/Bandwidth</blockquote>",
+        f"<b>Bandwidth</b>: {prices['bandwidth_unit_trx']} TRX/Bandwidth",
     ]
     for quote in prices["energy_quotes"]:
         lines.append(f"<blockquote><b>{quote['units'] // 1000}k Energy / 1h</b>: {trx(quote['rental_sun'])} TRX")   
