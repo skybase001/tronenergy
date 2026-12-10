@@ -107,50 +107,63 @@ def address(value):
     return value
 
 
+def price_table(rows):
+    """ASCII labels and amounts align reliably in Telegram's monospace HTML block."""
+    label_width = max(len(label) for label, _ in rows)
+    amount_width = max(len(amount) for _, amount in rows)
+    return (
+        "<pre>"
+        + escape("\n".join(f"{label:<{label_width}}  {amount:>{amount_width}}" for label, amount in rows))
+        + "</pre>"
+    )
+
+
 def menu_prices(tenant):
     try:
         prices = api(tenant, "GET", "/v1/pricing")
     except RemoteError:
         return "价格暂时无法获取，请稍后刷新首页。"
     lines = [
-        "<b>💎 实时租赁报价</b>",
-        f"<blockquote>Energy：<code>{escape(str(prices['energy_unit_trx']))}</code> TRX/单位",
-        f"Bandwidth：<code>{escape(str(prices['bandwidth_unit_trx']))}</code> TRX/单位",
-        "",
+        "-"*20 + "<b>💎 实时租赁报价 · TRX / 1小时</b>"+"-"*20,
+        price_table(
+            [
+                ("1 Energy", str(prices["energy_unit_trx"])),
+                ("1 Bandwidth", str(prices["bandwidth_unit_trx"])),
+                *[(f"{q['units'] // 1000}K Energy", trx(q["rental_sun"])) for q in prices["energy_quotes"]],
+            ]
+        ),
     ]
-    for quote in prices["energy_quotes"]:
-        lines.append(f"<b>{quote['units'] // 1000}K Energy / 1H</b>：{trx(quote['rental_sun'])} TRX")
-    lines[-1] += "</blockquote>"
     if not prices["one_hour_available"]:
         lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
     burn = prices.get("burn")
-    lines.extend(["", "<b>🔥 直接燃烧 TRX</b>"])
+    lines.extend(["", "-"*20 + "<b>🔥 直接燃烧费用 · TRX</b>"+"-"*20])
     if burn is None:
         lines.append("链上单价暂不可用，请稍后刷新。")
     else:
-        lines.extend([
-            f"<blockquote>链上单价：<code>{trx(burn['energy_sun'])}</code> TRX/Energy",
-            "",
-            *[
-                f"{q['units'] // 1000}K Energy：<s>{Decimal(q['burn_sun']) / Decimal(1_000_000):.2f} TRX</s>"
-                for q in prices["energy_quotes"]
-            ],
-        ])
-        lines[-1] += "</blockquote>"
+        lines.append(
+            price_table(
+                [
+                    ("1 Energy", trx(burn["energy_sun"])),
+                    *[(f"{q['units'] // 1000}K Energy", trx(q["burn_sun"])) for q in prices["energy_quotes"]],
+                ]
+            )
+        )
         savings = [
-            (1 - Decimal(q['rental_sun']) / Decimal(q['burn_sun'])) * 100
-            for q in prices["energy_quotes"] if q.get('burn_sun') and q['burn_sun'] > 0
+            (1 - Decimal(q["rental_sun"]) / Decimal(q["burn_sun"])) * 100
+            for q in prices["energy_quotes"]
+            if q.get("burn_sun") and q["burn_sun"] > 0
         ]
         if savings and min(savings) >= 1:
             lines.extend(["", f"<b>📉 能量费用节省约 {min(savings):.0f}%</b>"])
-    lines.extend([
-        "━━━━━━━━━━━━━━━━━━",
-        "",
-        "<i>以上为基础租金，不含付款识别尾差，实际价格以下单报价为准。",
-        "费用对比仅计算 Energy，不含带宽等其他费用。</i>",
-        "",
-        f"🕒 <i>更新于 {local_time(burn['observed_at'] if burn else now().isoformat()).replace(' 北京时间', '（UTC+8）')}</i>",
-    ])
+    lines.extend(
+        [
+            "",
+            "<i>以上为基础租金，不含付款识别尾差，实际价格以下单报价为准。",
+            "费用对比仅计算 Energy，不含带宽等其他费用。</i>",
+            "",
+            f"🕒 <i>更新于 {local_time(burn['observed_at'] if burn else now().isoformat()).replace(' 北京时间', '（UTC+8）')}</i>",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -206,13 +219,17 @@ def handle(update):
             )
             done(
                 "<b>⚡ SONIC ENERGY | 索尼克</b>\n"
-                "<i>TRON 能量与带宽租赁服务</i>\n\n"
+                "<b>TRON 能量与带宽租赁服务</b>\n\n"
                 + ("🌐" if catalog["network"] == "mainnet" else "🧪")
-                + f" 当前网络：<code>{escape(network)}</code>\n"
-                + ("链上支付 · 自动发货 · 无需授权" if catalog.get("payments_enabled") else "下单后由运营人工核实审批")
-                + "\n━━━━━━━━━━━━━━━━━━\n\n"
+                + f"<b>当前网络：</b><code>{escape(network)}</code>\n"
+                + (
+                    "<b>链上支付 · 自动发货</b>"
+                    if catalog.get("payments_enabled")
+                    else "下单后由运营人工核实审批"
+                )
                 + menu_prices(binding["tenant_id"])
-                + "\n\n💬 客服支持：" + escape(settings().support_username)
+                + "\n\n💬 客服支持："
+                + escape(settings().support_username)
                 + "\n/cancel 退出当前操作，不取消已创建订单",
                 MENU,
                 include_banner=False,
