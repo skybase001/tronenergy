@@ -76,8 +76,7 @@ def order_text(order, network):
             order.get("refund_status"), order.get("refund_status") or "无")),
     ])
     lines = [
-        "<b>📋 订单详情</b>",
-        escape(STATES.get(order["status"], order["status"])),
+        "<b>📋 订单详情</b>" + "<b>·</b>" + escape(STATES.get(order["status"], order["status"])),
         f"<b>订单号</b>\n<code>{escape(order['id'])}</code>",
         price_table(rows),
         "<i>时间均为北京时间（UTC+8）</i>",
@@ -86,7 +85,7 @@ def order_text(order, network):
     host = {"nile": "nile.tronscan.org", "shasta": "shasta.tronscan.org", "mainnet": "tronscan.org"}[network]
     for tx in order.get("transactions", []):
         if tx.get("txid"):
-            lines.append(f"<b>{escape(tx['action'])}</b>https://{host}/#/transaction/{escape(tx['txid'])}")
+            lines.append(f"<b>{escape(tx['action'])}</b>\n<b>https://{host}/#/transaction/{escape(tx['txid'])}</b>")
     if order.get("payment"):
         lines.append(payment_text(order["payment"]))
     return "\n".join(lines)
@@ -111,12 +110,12 @@ def payment_text(payment):
             ("识别尾差", f"{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX"),
             ("付款截止", local_time(payment["expires_at"]).replace(" 北京时间", "")),
         ]),
-        "<i>时间为北京时间（UTC+8）；识别尾差已包含在精确应付金额中，计入实收。</i>",
+        "<i>时间为北京时间（UTC+8）</i>",
         f"<b>付款地址</b>\n<code>{escape(payment['payer_address'])}</code>",
         f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>",
-        "仅待付款状态可付款，请从指定个人钱包一次性支付准确金额，不要四舍五入。",
-        "不支持交易所提现、代付、分笔或 USDT。",
-        "链上确认后自动交付；迟到或金额不符需人工处理。",
+        "仅待付款状态可付款，请从指定个人钱包一次性支付准确金额，不要四舍五入",
+        "不支持交易所提现、代付、分笔或 USDT",
+        "链上确认后自动交付，请勿重复付款，如已付款请联系客服核实",
     ])
 
 
