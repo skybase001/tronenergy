@@ -86,7 +86,7 @@ def order_text(order, network):
     host = {"nile": "nile.tronscan.org", "shasta": "shasta.tronscan.org", "mainnet": "tronscan.org"}[network]
     for tx in order.get("transactions", []):
         if tx.get("txid"):
-            lines.append(f"{escape(tx['action'])}：https://{host}/#/transaction/{escape(tx['txid'])}")
+            lines.append(f"<b>{escape(tx['action'])}</b>https://{host}/#/transaction/{escape(tx['txid'])}")
     if order.get("payment"):
         lines.append(payment_text(order["payment"]))
     return "\n".join(lines)
@@ -101,15 +101,23 @@ def payment_text(payment):
         "CANCELLED": "付款单已取消，请勿付款",
         "REVIEW": "待运营核实，请勿重复付款",
     }.get(payment["status"], payment["status"])
-    return (
-        f"<b>付款状态</b>:{status}\n<b>网络</b>:{payment['network']} · 仅接受 TRX\n"
-        f"<b>付款地址</b>:{payment['payer_address']}\n<b>收款地址</b>:{payment['receiver_address']}\n"
-        f"<b>精确应付</b>:{trx(payment['expected_amount_sun'])} TRX\n"
-        f"<b>其中识别尾差</b>:{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX(计入实收)\n"
-        f"<b>付款截止</b>:{local_time(payment['expires_at'])}\n"
-        "仅待付款状态可付款,请从指定个人钱包一次性支付准确金额,不要四舍五入,不支持交易所提现、代付、分笔或 USDT\n"
-        "链上确认后自动交付；迟到或金额不符需人工处理"
-    )
+    return "\n".join([
+        "<b>💳 付款详情</b>",
+        escape(status),
+        price_table([
+            ("网络", str(payment["network"])),
+            ("支付币种", "TRX"),
+            ("精确应付", f"{trx(payment['expected_amount_sun'])} TRX"),
+            ("识别尾差", f"{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX"),
+            ("付款截止", local_time(payment["expires_at"]).replace(" 北京时间", "")),
+        ]),
+        "<i>时间为北京时间（UTC+8）；识别尾差已包含在精确应付金额中，计入实收。</i>",
+        f"<b>付款地址</b>\n<code>{escape(payment['payer_address'])}</code>",
+        f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>",
+        "仅待付款状态可付款，请从指定个人钱包一次性支付准确金额，不要四舍五入。",
+        "不支持交易所提现、代付、分笔或 USDT。",
+        "链上确认后自动交付；迟到或金额不符需人工处理。",
+    ])
 
 
 def address(value):
