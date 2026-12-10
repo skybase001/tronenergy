@@ -77,7 +77,7 @@ def order_text(order, network):
     ])
     lines = [
         "<b>📋 订单详情</b>\n",
-        f"<b>订单状态</b> " + escape(STATES.get(order["status"], order["status"])),
+        "<b>订单状态</b> " + escape(STATES.get(order["status"], order["status"])),
         f"<b>订单号</b>\n<code>{escape(order['id'])}</code>",
         price_table(rows),
         "<i>时间均为北京时间（UTC+8）</i>",
