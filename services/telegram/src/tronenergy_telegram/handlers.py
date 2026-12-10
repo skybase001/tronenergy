@@ -128,7 +128,7 @@ def menu_prices(tenant):
     except RemoteError:
         return "价格暂时无法获取，请稍后刷新首页。"
     lines = [
-        "<b>"+"-"*20 + "💎 实时租赁报价 · TRX / 1小时"+"-"*20+"</b>",
+        "<b>"+"-"*5 + "💎 实时租赁报价 · TRX / 1小时"+"-"*5+"</b>",
         price_table(
             [
                 ("1 Energy", str(prices["energy_unit_trx"])),
@@ -140,7 +140,7 @@ def menu_prices(tenant):
     if not prices["one_hour_available"]:
         lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
     burn = prices.get("burn")
-    lines.extend(["", "<b>"+"-"*20 + "🔥 直接燃烧费用 · TRX"+"-"*20 + "</b>"])
+    lines.extend(["", "<b>"+"-"*5 + "🔥 直接燃烧费用 · TRX"+"-"*5 + "</b>"])
     if burn is None:
         lines.append("链上单价暂不可用，请稍后刷新。")
     else:
@@ -227,7 +227,7 @@ def handle(update):
                 + ("🌐" if catalog["network"] == "mainnet" else "🧪")
                 + f"<b>当前网络：</b><code>{escape(network)}</code>"
                 + (
-                    " "
+                    "\n\n"
                     "<b>链上支付 · 自动发货</b>\n\n"
                     if catalog.get("payments_enabled")
                     else "下单后由运营人工核实审批"
