@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from html import escape
+from unicodedata import combining, east_asian_width
 
 from tronenergy_domain.models import now
 from tronenergy_storage.db import one, transaction
@@ -60,22 +61,32 @@ def local_time(value):
 
 
 def order_text(order, network):
+    rows = [
+        ("资源类型", str(order["resource_type"])),
+        ("资源数量", f"{order['target_units']:,}"),
+        ("租期", f"{order['duration_seconds']} 秒"),
+        ("基础租金", f"{trx(order['price_sun'])} TRX"),
+    ]
+    if not order.get("payment"):
+        rows.append(("审批截止", local_time(order.get("approval_expires_at")).replace(" 北京时间", "")))
+    rows.extend([
+        ("交付时间", local_time(order.get("delivered_at")).replace(" 北京时间", "")),
+        ("到期时间", local_time(order.get("expires_at")).replace(" 北京时间", "")),
+        ("退款登记", {"PENDING_MANUAL": "待人工退款", "MANUALLY_REFUNDED": "已登记退款"}.get(
+            order.get("refund_status"), order.get("refund_status") or "无")),
+    ])
     lines = [
-        f"**订单号**：{order['id']}",
-        STATES.get(order["status"], order["status"]),
-        f"**资源类型**：{order['resource_type']} · {order['target_units']:,}",
-        f"**接收地址**：{order['receiver']}",
-        f"**租期**：{order['duration_seconds']} 秒",
-        f"**租金**：{trx(order['price_sun'])} TRX",
-        *([] if order.get("payment") else [f"**审批截止**：{local_time(order.get('approval_expires_at'))}"]),
-        f"**交付时间**：{local_time(order.get('delivered_at'))}",
-        f"**到期时间**：{local_time(order.get('expires_at'))}",
-        f"**退款登记**：{order.get('refund_status') or '无'}",
+        "<b>📋 订单详情</b>",
+        escape(STATES.get(order["status"], order["status"])),
+        f"<b>订单号</b>\n<code>{escape(order['id'])}</code>",
+        price_table(rows),
+        "<i>时间均为北京时间（UTC+8）</i>",
+        f"<b>接收地址</b>\n<code>{escape(order['receiver'])}</code>",
     ]
     host = {"nile": "nile.tronscan.org", "shasta": "shasta.tronscan.org", "mainnet": "tronscan.org"}[network]
     for tx in order.get("transactions", []):
         if tx.get("txid"):
-            lines.append(f"{tx['action']}：https://{host}/#/transaction/{tx['txid']}")
+            lines.append(f"{escape(tx['action'])}：https://{host}/#/transaction/{escape(tx['txid'])}")
     if order.get("payment"):
         lines.append(payment_text(order["payment"]))
     return "\n".join(lines)
@@ -107,15 +118,19 @@ def address(value):
     return value
 
 
+def text_width(text):
+    return sum(0 if combining(char) else 2 if east_asian_width(char) in ("W", "F") else 1 for char in text)
+
+
 def price_table(rows):
-    """ASCII labels and amounts align reliably in Telegram's monospace HTML block."""
-    label_width = max(len(label) for label, _ in rows)
-    amount_width = max(len(amount) for _, amount in rows)
+    """Align Latin and CJK fields by display columns in a monospace HTML block."""
+    label_width = max(text_width(label) for label, _ in rows)
+    amount_width = max(text_width(amount) for _, amount in rows)
     table_width = max(32, label_width + amount_width + 2)
     return (
         "<pre>"
         + escape("\n".join(
-            f"{label:<{label_width}}{amount:>{table_width - label_width}}"
+            label + " " * (table_width - text_width(label) - text_width(amount)) + amount
             for label, amount in rows
         ))
         + "</pre>"
