@@ -227,14 +227,15 @@ def handle(update):
                 + ("🌐" if catalog["network"] == "mainnet" else "🧪")
                 + f"<b>当前网络：</b><code>{escape(network)}</code>"
                 + (
-                    "<b>链上支付 · 自动发货</b>\n"
+                    " "
+                    "<b>链上支付 · 自动发货</b>\n\n"
                     if catalog.get("payments_enabled")
                     else "下单后由运营人工核实审批"
                 )
                 + menu_prices(binding["tenant_id"])
                 + "\n\n💬 客服支持："
                 + escape(settings().support_username)
-                + "\n/cancel 退出当前操作，不取消已创建订单",
+                + "\n\n/cancel 退出当前操作，不取消已创建订单",
                 MENU,
                 include_banner=False,
             )
