@@ -174,11 +174,12 @@ def test_order_replay_does_not_need_rpc(database, monkeypatch):
 
 
 @pytest.mark.parametrize("payments_enabled", [False, True])
-def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypatch, payments_enabled):
+@pytest.mark.parametrize("package_units", [65000, 131000])
+def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypatch, payments_enabled, package_units):
     assert bind(1, 1, invite("tenant", 1))
     catalog = {
         "network": "nile",
-        "duration_options": [120],
+        "duration_options": [3600],
         "min_target_units": 1,
         "max_target_units": 100000,
         "tokens": [],
@@ -194,6 +195,8 @@ def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypa
             return {"account": {"address": ADDRESS}}
         posts.append((path, key))
         if path == "/v1/quotes":
+            assert body["target_units"] == package_units
+            assert body["duration_seconds"] == 3600
             return {
                 "quote_id": "q",
                 "price_sun": 1000,
@@ -254,7 +257,7 @@ def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypa
     click(2, "Energy")
     send(3, ADDRESS)
     send(4, "65000")
-    click(5, "120 秒")
+    click(5, f"{package_units // 1000}K / 1小时")
     event = click(6, "确认下单")
     if payments_enabled:
         assert not [p for p, k in posts if p == "/v1/orders"]
@@ -264,7 +267,7 @@ def test_rental_wizard_duplicate_click_and_callback_isolation(database, monkeypa
             payload = one(conn, "SELECT payload FROM telegram_notifications WHERE id='update:123:8'")[
                 "payload"
             ]
-            assert "精确应付：0.001001 TRX" in payload["text"].replace("**", "")
+            assert "精确应付 0.001001 TRX" in " ".join(payload["text"].split())
     event["update_id"] = 9
     ingest(event)
     worker.process_one()
