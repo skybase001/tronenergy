@@ -380,22 +380,31 @@ def pricing(user=Depends(identity)):
     except (Error, httpx.HTTPError, ValueError):
         # A chain outage must not hide market prices or block menu navigation.
         pass
+
+    def tier_prices(prices):
+        return {
+            "energy_unit_trx": prices.get("energy_unit_trx"),
+            "bandwidth_unit_trx": prices.get("bandwidth_unit_trx"),
+            "energy_quotes": [
+                {
+                    "units": units,
+                    "rental_sun": prices.get("totals", {}).get(units),
+                    "burn_sun": units * burn["energy_sun"] if burn is not None else None,
+                }
+                for units in (65000, 131000)
+            ],
+        }
+
+    tiers = {tier: tier_prices(prices) for tier, prices in market["tiers"].items()}
     return {
         "network": cfg.network,
         "rental_duration_seconds": 3600,
         "one_hour_available": 3600 in cfg.duration_options,
         "source": "tenergy",
         "observed_at": market["observed_at"],
-        "energy_unit_trx": market["energy_unit_trx"],
-        "bandwidth_unit_trx": market["bandwidth_unit_trx"],
-        "energy_quotes": [
-            {
-                "units": units,
-                "rental_sun": market["totals"][units],
-                "burn_sun": units * burn["energy_sun"] if burn is not None else None,
-            }
-            for units in (65000, 131000)
-        ],
+        "tiers": tiers,
+        # Existing menu consumers still read the top-level 1h prices.
+        **tiers.get("1h", tier_prices({})),
         "burn": burn,
     }
 

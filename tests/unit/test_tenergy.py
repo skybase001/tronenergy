@@ -42,7 +42,7 @@ def upstream(monkeypatch):
             200,
             json={
                 "resource": "energy",
-                "tier": "1h",
+                "tier": request.url.params["tier"],
                 "amount": units,
                 "total_amount_sun": units * 25 + 12345,
                 "as_of": now.isoformat(),
@@ -57,8 +57,9 @@ def upstream(monkeypatch):
 
 
 def test_fractional_sun_bandwidth_price(upstream):
-    upstream[0]["items"].append({"resource": "bandwidth", "tier": "1h", "available": True,
-                                "price_sun_per_unit": 16.67})
+    upstream[0]["items"].append(
+        {"resource": "bandwidth", "tier": "1h", "available": True, "price_sun_per_unit": 16.67}
+    )
     assert tenergy.fetch_prices("nile")["bandwidth_unit_trx"] == "0.00001667"
 
 
@@ -68,6 +69,35 @@ def test_exact_package_totals_include_fees(upstream):
     assert result["bandwidth_unit_trx"] is None
     assert result["totals"] == {65000: 1637345, 131000: 3287345}
     assert len(upstream[1]) == 3
+
+
+def test_all_tiers_and_amount_limits(upstream):
+    row = upstream[0]["items"][0]
+    upstream[0]["items"].extend(
+        [
+            {**row, "tier": "15m"},
+            {**row, "tier": "1d", "max_amount": 100000},
+            {**row, "tier": "30d", "available": False},
+        ]
+    )
+    result = tenergy.fetch_prices("nile")
+    assert set(result["tiers"]) == {"1h", "15m", "1d", "30d"}
+    assert result["tiers"]["15m"]["totals"] == result["totals"]
+    assert result["tiers"]["1d"]["totals"] == {65000: 1637345, 131000: None}
+    assert result["tiers"]["30d"]["energy_unit_trx"] is None
+    requests = {
+        (r.url.params["tier"], int(r.url.params["amount"]))
+        for r in upstream[1]
+        if r.url.path.endswith("/estimate")
+    }
+    assert requests == {("1h", 65000), ("1h", 131000), ("15m", 65000), ("15m", 131000), ("1d", 65000)}
+
+
+def test_missing_one_hour_keeps_other_tiers(upstream):
+    upstream[0]["items"][0]["tier"] = "1d"
+    result = tenergy.fetch_prices("nile")
+    assert result["energy_unit_trx"] is None
+    assert result["tiers"]["1d"]["totals"][65000] == 1637345
 
 
 @pytest.mark.parametrize(

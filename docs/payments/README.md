@@ -85,7 +85,7 @@ CD 新增仓库变量 `DEPLOY_PAYMENTS_ENABLED=true`，并要求服务器 `TE_PA
 
 Telegram 下单只提供两个固定套餐：65,000 单位 / 1 小时、131,000 单位 / 1 小时，Energy 和 Bandwidth 均适用。选择资源类型、填写接收地址后点击套餐即可报价，不再输入数量或另选租期；修改地址、重新报价及再租一单也使用这两个套餐。服务器 `TE_DURATION_OPTIONS` 必须包含 `3600`。此限制作用于机器人交互，客户 API 的通用报价能力保持不变。
 
-首页菜单保持现有排版，实时展示 Tenergy 的 Energy / Bandwidth 一小时参考单价，以及 65k、131k Energy 的一小时套餐估价。每次打开首页，通过公开 `GET /prices` 获取可用的 `1h` 档单价，再并行调用两次 `GET /estimate` 获取套餐总价（包含上游适用的服务费，不直接用单价相乘）。未传接收地址，因此不包含地址激活费，也不含本系统付款识别尾差。参考文档：https://tenergy.me/llms-full.txt 。若未开放 3600 秒租期，会标记这些价格仅供参考。
+首页菜单保持现有排版，实时展示 Tenergy 的 Energy / Bandwidth 一小时参考单价，以及 65k、131k Energy 的一小时套餐估价。`fetch_prices` 通过公开 `GET /prices` 获取所有 tier 的单价，再以最多 4 个并发请求调用 `GET /estimate`，获取各 tier 下 65k、131k Energy 套餐总价（包含上游适用的服务费，不直接用单价相乘）。完整结果保存在 `result["tiers"][tier]`，包括 `energy_unit_trx`、`bandwidth_unit_trx` 和以 SUN 为单位的 `totals`；顶层保留 1h 数据供现有菜单使用。未供应或数量超限的套餐不请求估价，结果为 `None`。未传接收地址，因此不包含地址激活费，也不含本系统付款识别尾差。参考文档：https://tenergy.me/llms-full.txt 。若未开放 3600 秒租期，会标记这些价格仅供参考。
 
 数据源随 `TE_NETWORK` 选择：`mainnet` 使用 `https://api.tenergy.me/v1`，`nile` 使用 `https://api-nile.tenergy.me/v1`；Shasta 不回退到其他网络。无需 API Key 或新增环境变量。网络不匹配、行情过期、接口失败或资源未供应时，相应项目显示“暂不可用”，不会冒用本地固定价。更新时间取行情的 `as_of`。部署环境需允许 rental-service 出站 HTTPS 访问对应域名。
 

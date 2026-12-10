@@ -25,9 +25,18 @@ def price_config(monkeypatch):
         lambda network: {
             "source": "tenergy",
             "observed_at": "2026-12-10T00:00:00+00:00",
-            "energy_unit_trx": "0.000025",
-            "bandwidth_unit_trx": None,
-            "totals": {65000: 1637345, 131000: 3287345},
+            "tiers": {
+                "1h": {
+                    "energy_unit_trx": "0.000025",
+                    "bandwidth_unit_trx": None,
+                    "totals": {65000: 1637345, 131000: 3287345},
+                },
+                "1d": {
+                    "energy_unit_trx": "0.00006",
+                    "bandwidth_unit_trx": "0.0004",
+                    "totals": {65000: 3900000, 131000: None},
+                },
+            },
         },
     )
     return cfg
@@ -45,10 +54,12 @@ def test_menu_prices_use_market_estimates_and_chain_burn(price_config, monkeypat
     assert (
         handlers.price_table(
             [
-                ("1 Energy", "0.000025"),
-                ("1 Bandwidth", "\u6682\u4e0d\u53ef\u7528"),
-                ("65K Energy", "1.637345"),
-                ("131K Energy", "3.287345"),
+                ("1 Energy / 1h", "0.000025"),
+                ("1 Bandwidth / 1h", "\u6682\u4e0d\u53ef\u7528"),
+                ("65K Energy / 1h", "1.637345"),
+                ("131K Energy / 1h", "3.287345"),
+                ("65K Energy / 1d", "3.9"),
+                ("131K Energy / 1d", "\u6682\u4e0d\u53ef\u7528"),
             ]
         )
         in text
@@ -65,6 +76,33 @@ def test_configured_price_does_not_override_market_price(price_config):
     assert result["one_hour_available"] is False
 
 
+def test_pricing_returns_all_tiers(price_config):
+    result = rental.pricing(("tenant", False))
+    assert set(result["tiers"]) == {"1h", "1d"}
+    assert result["tiers"]["1h"]["energy_quotes"] == result["energy_quotes"]
+    daily = result["tiers"]["1d"]
+    assert daily["energy_unit_trx"] == "0.00006"
+    assert daily["bandwidth_unit_trx"] == "0.0004"
+    assert daily["energy_quotes"] == [
+        {"units": 65000, "rental_sun": 3900000, "burn_sun": 6500000},
+        {"units": 131000, "rental_sun": None, "burn_sun": 13100000},
+    ]
+
+
+def test_missing_one_hour_does_not_use_another_tier(price_config, monkeypatch):
+    market = tenergy.fetch_prices("nile")
+    del market["tiers"]["1h"]
+    monkeypatch.setattr(tenergy, "fetch_prices", lambda network: market)
+    result = rental.pricing(("tenant", False))
+    assert result["energy_unit_trx"] is None
+    assert result["energy_quotes"][0]["rental_sun"] is None
+    assert result["tiers"]["1d"]["energy_quotes"][0]["rental_sun"] == 3900000
+    monkeypatch.setattr(handlers, "api", lambda *a: result)
+    text = handlers.menu_prices("tenant")
+    assert "65K Energy / 1d" in text
+    assert "65K Energy / 1h" not in text
+
+
 @pytest.mark.parametrize("error", [Error("RPC_UNAVAILABLE", "offline", 503), httpx.ConnectError("offline")])
 def test_rpc_failure_keeps_rental_prices(price_config, monkeypatch, error):
     def fail(*a):
@@ -74,6 +112,7 @@ def test_rpc_failure_keeps_rental_prices(price_config, monkeypatch, error):
     result = rental.pricing(("tenant", False))
     assert result["burn"] is None
     assert result["energy_quotes"][0]["rental_sun"] == 1637345
+    assert result["tiers"]["1d"]["energy_quotes"][0]["burn_sun"] is None
     monkeypatch.setattr(handlers, "api", lambda *a: result)
     assert "1.637345" in handlers.menu_prices("tenant")
 
@@ -84,9 +123,7 @@ def test_market_failure_keeps_menu_and_burn(price_config, monkeypatch):
         "fetch_prices",
         lambda network: {
             "observed_at": None,
-            "energy_unit_trx": None,
-            "bandwidth_unit_trx": None,
-            "totals": {65000: None, 131000: None},
+            "tiers": {},
         },
     )
     result = rental.pricing(("tenant", False))

@@ -154,12 +154,17 @@ def menu_prices(tenant):
     except RemoteError:
         return "价格暂时无法获取，请稍后刷新首页。"
     lines = [
-        "<b>"+"-"*5 + "💎 实时租赁报价 · TRX / 1小时"+"-"*5+"</b>",
+        "<b>"+"-"*5 + "💎 实时租赁报价 · TRX"+"-"*5+"</b>",
         price_table(
             [
-                ("1 Energy", prices["energy_unit_trx"] or "暂不可用"),
-                ("1 Bandwidth", prices["bandwidth_unit_trx"] or "暂不可用"),
-                *[(f"{q['units'] // 1000}K Energy", (trx(q["rental_sun"]) if q["rental_sun"] is not None else "暂不可用")) for q in prices["energy_quotes"]],
+                ("1 Energy / 1h", prices["energy_unit_trx"] or "暂不可用"),
+                ("1 Bandwidth / 1h", prices["bandwidth_unit_trx"] or "暂不可用"),
+                *[
+                    (f"{q['units'] // 1000}K Energy / {tier}",
+                     trx(q["rental_sun"]) if q["rental_sun"] is not None else "暂不可用")
+                    for tier, data in (prices.get("tiers") or {"1h": prices}).items()
+                    for q in data["energy_quotes"]
+                ],
             ]
         ),
     ]
@@ -184,7 +189,7 @@ def menu_prices(tenant):
             if q.get("rental_sun") is not None and q.get("burn_sun") and q["burn_sun"] > 0
         ]
         if savings and min(savings) >= 1:
-            lines.extend(["", f"<b>📉 能量费用节省约 {min(savings):.0f}%</b>"])
+            lines.extend(["", f"<b>📉 1h 能量费用节省约 {min(savings):.0f}%</b>"])
     lines.extend(
         [
             "",
