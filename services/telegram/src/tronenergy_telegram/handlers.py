@@ -76,7 +76,8 @@ def order_text(order, network):
             order.get("refund_status"), order.get("refund_status") or "无")),
     ])
     lines = [
-        "<b>📋 订单详情</b>" + "<b>·</b>" + escape(STATES.get(order["status"], order["status"])),
+        "<b>📋 订单详情</b>\n",
+        f"<b>订单状态</b> " + escape(STATES.get(order["status"], order["status"])),
         f"<b>订单号</b>\n<code>{escape(order['id'])}</code>",
         price_table(rows),
         "<i>时间均为北京时间（UTC+8）</i>",
@@ -88,7 +89,7 @@ def order_text(order, network):
             lines.append(f"<b>{escape(tx['action'])}</b>\n<b>https://{host}/#/transaction/{escape(tx['txid'])}</b>")
     if order.get("payment"):
         lines.append(payment_text(order["payment"]))
-    return "\n".join(lines)
+    return "\n\n".join(lines)
 
 
 def payment_text(payment):
