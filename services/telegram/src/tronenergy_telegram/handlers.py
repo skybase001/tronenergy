@@ -188,8 +188,7 @@ def menu_prices(tenant):
     lines.extend(
         [
             "",
-            "<i>以上为基础租金，不含付款识别尾差，实际价格以下单报价为准。",
-            "费用对比仅计算 Energy，不含带宽等其他费用。</i>",
+            "<i>加入频道 https://t.me/+vvtZHFCj7pI3YTVh 获取最新租赁报价、链上燃烧费用、活动信息及客服支持</i>",
             "",
             f"🕒 <i>更新于 {local_time(burn['observed_at'] if burn else now().isoformat()).replace(' 北京时间', '（UTC+8）')}</i>",
         ]
@@ -249,12 +248,10 @@ def handle(update):
             )
             done(
                 "<b>⚡ SONIC ENERGY | 索尼克</b>\n\n"
-                "<b>  TRON 能量与带宽租赁服务</b>\n\n"
                 + ("🌐" if catalog["network"] == "mainnet" else "🧪")
                 + f"<b>当前网络：</b><code>{escape(network)}</code>"
                 + (
                     "\n\n"
-                    "<b>链上支付 · 自动发货</b>\n\n"
                     if catalog.get("payments_enabled")
                     else "下单后由运营人工核实审批"
                 )
