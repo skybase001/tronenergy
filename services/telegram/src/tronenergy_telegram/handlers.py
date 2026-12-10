@@ -157,9 +157,9 @@ def menu_prices(tenant):
         "<b>"+"-"*5 + "💎 实时租赁报价 · TRX / 1小时"+"-"*5+"</b>",
         price_table(
             [
-                ("1 Energy", str(prices["energy_unit_trx"])),
-                ("1 Bandwidth", str(prices["bandwidth_unit_trx"])),
-                *[(f"{q['units'] // 1000}K Energy", trx(q["rental_sun"])) for q in prices["energy_quotes"]],
+                ("1 Energy", prices["energy_unit_trx"] or "暂不可用"),
+                ("1 Bandwidth", prices["bandwidth_unit_trx"] or "暂不可用"),
+                *[(f"{q['units'] // 1000}K Energy", (trx(q["rental_sun"]) if q["rental_sun"] is not None else "暂不可用")) for q in prices["energy_quotes"]],
             ]
         ),
     ]
@@ -181,7 +181,7 @@ def menu_prices(tenant):
         savings = [
             (1 - Decimal(q["rental_sun"]) / Decimal(q["burn_sun"])) * 100
             for q in prices["energy_quotes"]
-            if q.get("burn_sun") and q["burn_sun"] > 0
+            if q.get("rental_sun") is not None and q.get("burn_sun") and q["burn_sun"] > 0
         ]
         if savings and min(savings) >= 1:
             lines.extend(["", f"<b>📉 能量费用节省约 {min(savings):.0f}%</b>"])
@@ -190,7 +190,7 @@ def menu_prices(tenant):
             "",
             "<i>加入频道 https://t.me/+vvtZHFCj7pI3YTVh 获取最新租赁报价、链上燃烧费用、活动信息及客服支持</i>",
             "",
-            f"🕒 <i>更新于 {local_time(burn['observed_at'] if burn else now().isoformat()).replace(' 北京时间', '（UTC+8）')}</i>",
+            f"🕒 <i>更新于 {local_time(prices.get('observed_at') or (None if prices.get('source') == 'tenergy' else burn['observed_at'] if burn else now().isoformat())).replace(' 北京时间', '（UTC+8）')}</i>",
         ]
     )
     return "\n".join(lines)
