@@ -17,6 +17,27 @@ MENU = [
     [("🧮 费用估算", "estimate"), ("💬 帮助 / 客服", "help")],
 ]
 PACKAGES = [("65K / 1小时", "package:65000"), ("131K / 1小时", "package:131000")]
+
+
+def rental_packages(tenant, resource, durations):
+    if resource != "ENERGY":
+        return PACKAGES if 3600 in durations else []
+    prices = api(tenant, "GET", "/v1/pricing")
+    buttons = []
+    for tier, data in prices.get("tiers", {}).items():
+        scale = {"m": 60, "h": 3600, "d": 86400}.get(tier[-1:])
+        if not scale or not tier[:-1].isdigit():
+            continue
+        seconds = int(tier[:-1]) * scale
+        if seconds not in durations:
+            continue
+        for quote in data["energy_quotes"]:
+            units = quote["units"]
+            if units in (65000, 131000) and quote["rental_sun"] is not None:
+                buttons.append((f"{units // 1000}K / {tier}", f"package:{units}:{seconds}"))
+    return buttons
+
+
 STATES = {
     "WAITING_PAYMENT": "待付款，资源已短期预占",
     "PAYMENT_REVIEW": "付款异常，待运营核实",
@@ -244,6 +265,16 @@ def handle(update):
             return action(binding, op + ":" + suffix, method, path, body)
         return api(binding["tenant_id"], method, path)
 
+    def packages():
+        return rental_packages(binding["tenant_id"], draft["resource_type"], catalog["duration_options"])
+
+    def show_packages():
+        buttons = packages()
+        done(
+            f"请选择 {draft['resource_type']} 套餐：" if buttons else "暂无可用套餐，请稍后重试。",
+            buttons + [("返回首页", "help")],
+        )
+
     try:
         if command in ("/start", "/help", "help", "/cancel"):
             if command == "/cancel":
@@ -323,10 +354,7 @@ def handle(update):
                     "target_units": order["target_units"],
                     "resource_type": order["resource_type"],
                 }
-                done(
-                    "请选择资源套餐，随后重新报价。",
-                    PACKAGES,
-                )
+                show_packages()
             else:
                 if kind == "confirm_cancel" and order["status"] == "PENDING_APPROVAL":
                     request(
@@ -346,11 +374,14 @@ def handle(update):
                     buttons.append(("取消订单", "cancel_order:" + oid))
                 done(order_text(order, catalog["network"]), buttons, oid)
         elif command.startswith("package:") and draft.get("state") == "package":
-            units = int(command.split(":")[1])
-            if units not in (65000, 131000):
-                raise ValueError("套餐已更新，请重新租赁")
+            parts = command.split(":")
+            units = int(parts[1])
+            duration = int(parts[2]) if len(parts) == 3 else 3600
+            selected = f"package:{units}:{duration}" if draft["resource_type"] == "ENERGY" else command
+            if selected not in {value for _, value in packages()}:
+                show_packages()
+                return
             draft["target_units"] = units
-            duration = 3600
             if duration not in catalog["duration_options"]:
                 raise ValueError("租期已更新，请重新选择")
             quote = request(
@@ -379,10 +410,7 @@ def handle(update):
             done("请输入新的接收地址。")
         elif command == "requote" and draft.get("state") == "review":
             draft["state"] = "package"
-            done(
-                "请选择套餐，获取新报价。",
-                PACKAGES,
-            )
+            show_packages()
         elif command == "submit" and draft.get("state") == "review" and catalog.get("payments_enabled"):
             draft["state"] = "payer"
             done(
@@ -455,7 +483,7 @@ def handle(update):
                 if not account.get("address") or account.get("type") == "Contract":
                     raise ValueError("接收地址必须是已激活的普通账户")
                 draft.update(state="package", receiver_address=value)
-                done(f"请选择 {draft['resource_type']} 套餐：", PACKAGES)
+                show_packages()
             elif state == "sender":
                 draft.update(state="receiver", sender=value)
                 done("请输入转账接收方地址。")
@@ -466,7 +494,7 @@ def handle(update):
                 )
         elif draft.get("state") in ("units", "duration", "package"):
             draft["state"] = "package"
-            done("请点击固定套餐，无需输入数量或租期。", PACKAGES)
+            show_packages()
         elif draft.get("state") == "amount":
             token = draft["token"]
             body = {

@@ -83,7 +83,7 @@ CD 新增仓库变量 `DEPLOY_PAYMENTS_ENABLED=true`，并要求服务器 `TE_PA
 
 ## Telegram 与 API
 
-Telegram 下单只提供两个固定套餐：65,000 单位 / 1 小时、131,000 单位 / 1 小时，Energy 和 Bandwidth 均适用。选择资源类型、填写接收地址后点击套餐即可报价，不再输入数量或另选租期；修改地址、重新报价及再租一单也使用这两个套餐。服务器 `TE_DURATION_OPTIONS` 必须包含 `3600`。此限制作用于机器人交互，客户 API 的通用报价能力保持不变。
+Telegram Energy 下单套餐由实时 `GET /v1/pricing` 的 `tiers` 生成：展示 65,000、131,000 Energy 中估价非空且租期包含在 `TE_DURATION_OPTIONS` 内的套餐。支持 `m`、`h`、`d` 租期转换为秒；例如开放 15 分钟需配置 `900`，开放一天需配置 `86400`。点击时再次校验可用性，并把套餐数量、租期传给正式报价；修改地址、重新报价、再租一单使用同一套餐列表。没有可用套餐时提示稍后重试。Bandwidth 仍使用 65K / 1h、131K / 1h 两个套餐。实际结算仍使用本系统报价，并未改为 Tenergy 市场参考价。
 
 首页菜单保持现有排版，实时展示 Tenergy 的 Energy / Bandwidth 一小时参考单价，以及 65k、131k Energy 的一小时套餐估价。`fetch_prices` 通过公开 `GET /prices` 获取所有 tier 的单价，再以最多 4 个并发请求调用 `GET /estimate`，获取各 tier 下 65k、131k Energy 套餐总价（包含上游适用的服务费，不直接用单价相乘）。完整结果保存在 `result["tiers"][tier]`，包括 `energy_unit_trx`、`bandwidth_unit_trx` 和以 SUN 为单位的 `totals`；顶层保留 1h 数据供现有菜单使用。未供应或数量超限的套餐不请求估价，结果为 `None`。未传接收地址，因此不包含地址激活费，也不含本系统付款识别尾差。参考文档：https://tenergy.me/llms-full.txt 。若未开放 3600 秒租期，会标记这些价格仅供参考。
 
