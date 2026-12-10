@@ -111,9 +111,13 @@ def price_table(rows):
     """ASCII labels and amounts align reliably in Telegram's monospace HTML block."""
     label_width = max(len(label) for label, _ in rows)
     amount_width = max(len(amount) for _, amount in rows)
+    table_width = max(32, label_width + amount_width + 2)
     return (
         "<pre>"
-        + escape("\n".join(f"{label:<{label_width}}  {amount:>{amount_width}}" for label, amount in rows))
+        + escape("\n".join(
+            f"{label:<{label_width}}{amount:>{table_width - label_width}}"
+            for label, amount in rows
+        ))
         + "</pre>"
     )
 
@@ -124,7 +128,7 @@ def menu_prices(tenant):
     except RemoteError:
         return "价格暂时无法获取，请稍后刷新首页。"
     lines = [
-        "-"*20 + "<b>💎 实时租赁报价 · TRX / 1小时</b>"+"-"*20,
+        "<b>"+"-"*20 + "💎 实时租赁报价 · TRX / 1小时"+"-"*20+"</b>",
         price_table(
             [
                 ("1 Energy", str(prices["energy_unit_trx"])),
@@ -136,7 +140,7 @@ def menu_prices(tenant):
     if not prices["one_hour_available"]:
         lines.append("当前未开放 1 小时租期，以上仅作价格参考。")
     burn = prices.get("burn")
-    lines.extend(["", "-"*20 + "<b>🔥 直接燃烧费用 · TRX</b>"+"-"*20])
+    lines.extend(["", "<b>"+"-"*20 + "🔥 直接燃烧费用 · TRX"+"-"*20 + "</b>"])
     if burn is None:
         lines.append("链上单价暂不可用，请稍后刷新。")
     else:
@@ -218,12 +222,12 @@ def handle(update):
                 catalog["network"], catalog["network"].upper()
             )
             done(
-                "<b>⚡ SONIC ENERGY | 索尼克</b>\n"
-                "<b>TRON 能量与带宽租赁服务</b>\n\n"
+                "<b>⚡ SONIC ENERGY | 索尼克</b>\n\n"
+                "<b>  TRON 能量与带宽租赁服务</b>\n\n"
                 + ("🌐" if catalog["network"] == "mainnet" else "🧪")
-                + f"<b>当前网络：</b><code>{escape(network)}</code>\n"
+                + f"<b>当前网络：</b><code>{escape(network)}</code>"
                 + (
-                    "<b>链上支付 · 自动发货</b>"
+                    "<b>链上支付 · 自动发货</b>\n"
                     if catalog.get("payments_enabled")
                     else "下单后由运营人工核实审批"
                 )
