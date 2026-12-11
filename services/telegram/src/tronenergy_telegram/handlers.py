@@ -117,16 +117,16 @@ def order_text(order, network):
 
 def payment_text(payment):
     status = {
-        "WAITING": "待付款",
-        "PAID": "到账已确认，等待交付",
-        "FULFILLED": "到账已确认，已安排交付",
-        "EXPIRED": "付款单已过期，请勿付款",
-        "CANCELLED": "付款单已取消，请勿付款",
-        "REVIEW": "待运营核实，请勿重复付款",
+        "WAITING": "🎫 待付款",
+        "PAID": "📦 到账已确认，等待交付",
+        "FULFILLED": "🏁 到账已确认，已安排交付",
+        "EXPIRED": "⛔ 付款单已过期，请勿付款",
+        "CANCELLED": "⛔ 付款单已取消，请勿付款",
+        "REVIEW": "⛔ 待运营核实，请勿重复付款",
     }.get(payment["status"], payment["status"])
     return "\n".join([
         "➖︎➖︎➖︎➖︎➖︎"+"<b>💳 付款详情</b>"+"➖︎➖︎➖︎➖︎➖︎",
-        escape(status),
+        f"<b>付款状态</b> "+f"<code>{escape(status)}</code> ",
         price_table([
             ("网络", str(payment["network"])),
             ("支付币种", "TRX"),
@@ -136,11 +136,12 @@ def payment_text(payment):
         ]),
         "<i>时间为北京时间（UTC+8）</i>",
         f"<b>付款地址</b>\n<code>{escape(payment['payer_address'])}</code>",
-        f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>\n",
+        f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>",
         "➖︎➖︎➖︎➖︎➖︎"+"<b>💕 温馨提示</b>"+"➖︎➖︎➖︎➖︎➖︎",
         "❗<b>请从指定个人钱包一次性支付准确金额，不要四舍五入</b>",
         "❗<b>不支持交易所提现、代付、分笔或 USDT</b>",
         "❗<b>链上确认后自动交付，请勿重复付款，如已付款请联系客服核实</b>",
+        "➖︎➖︎➖︎➖︎➖︎"+"<b>💕 温馨提示</b>"+"➖︎➖︎➖︎➖︎➖︎\n",
     ])
 
 
