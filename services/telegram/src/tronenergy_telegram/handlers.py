@@ -99,7 +99,7 @@ def order_text(order, network):
     ])
     lines = [
         "➖︎➖︎➖︎➖︎➖︎"+"<b>📋 订单详情</b>" + "➖︎➖︎➖︎➖︎➖︎",
-        "<b>订单状态</b>" + "<code>" + escape(STATES.get(order["status"], order["status"])) + "</code>",
+        "<b>订单状态： </b>" + "<code>" + escape(STATES.get(order["status"], order["status"])) + "</code>",
         f"<b>订单号</b>\n<code>{escape(order['id'])}</code>",
         price_table(rows),
         "<i>时间均为北京时间（UTC+8）</i>",
@@ -266,6 +266,29 @@ def handle(update):
             return action(binding, op + ":" + suffix, method, path, body)
         return api(binding["tenant_id"], method, path)
 
+    def submit_order():
+        nonlocal draft
+        # Server checks quote TTL on first attempt; replay must work after TTL expires.
+        result = request(
+            "POST",
+            "/v1/orders",
+            {
+                "quote_id": draft["quote"]["quote_id"],
+                "receiver_address": draft["receiver_address"],
+                **({"payer_address": draft["payer_address"]} if draft.get("payer_address") else {}),
+            },
+            "create",
+        )
+        oid = result["order_id"]
+        draft = {}
+        done(
+            ("<b>订单:</b> " + "<code>" + oid + "</code>\n" + payment_text(result["payment"]))
+            if result.get("payment")
+            else "<b>订单已创建，待人工确认。</b>\n<b>订单</b>: " + oid + "\n请联系运营核实。此客户端不收款、不自动审批。",
+            [("查看订单", "order:" + oid)],
+            oid,
+        )
+
     def packages():
         return rental_packages(binding["tenant_id"], draft["resource_type"], catalog["duration_options"])
 
@@ -416,7 +439,7 @@ def handle(update):
             draft["state"] = "payer"
             done(
                 "请输入将用于支付 TRX 的个人钱包地址（可与资源接收地址不同）。\n"
-                "此步骤不证明钱包所有权。不支持交易所提现或代付；生成付款单前请勿转账。"
+                "提交地址后将直接生成付款单，显示含识别尾差的准确应付金额。\n此步骤不证明钱包所有权。不支持交易所提现或代付；生成付款单前请勿转账。"
             )
         elif draft.get("state") == "payer" and not command.startswith("/"):
             draft["payer_address"] = address(text)
@@ -430,35 +453,11 @@ def handle(update):
                 },
                 "quote",
             )
-            draft["state"] = "payment_review"
-            done(
-                f"<b>付款地址</b>：\n<code>{draft['payer_address']}</code>\n<b>基础租金</b>：{trx(draft['quote']['price_sun'])} TRX\n",
-                #"<b>最终应付</b>包含识别尾差，创建付款单后显示；请先确认并获取付款信息。",
-                [("生成付款单", "pay_submit"), ("返回首页", "help")],
-            )
+            submit_order()
         elif (command == "submit" and draft.get("state") == "review") or (
             command == "pay_submit" and draft.get("state") == "payment_review"
         ):
-            # Server checks quote TTL on first attempt; replay must work after TTL expires.
-            result = request(
-                "POST",
-                "/v1/orders",
-                {
-                    "quote_id": draft["quote"]["quote_id"],
-                    "receiver_address": draft["receiver_address"],
-                    **({"payer_address": draft["payer_address"]} if draft.get("payer_address") else {}),
-                },
-                "create",
-            )
-            oid = result["order_id"]
-            draft = {}
-            done(
-                ("<b>订单:</b> " + "<code>" + oid + "</code>\n" + payment_text(result["payment"]))
-                if result.get("payment")
-                else "<b>订单已创建，待人工确认。</b>\n<b>订单</b>: " + oid + "\n请联系运营核实。此客户端不收款、不自动审批。",
-                [("查看订单", "order:" + oid)],
-                oid,
-            )
+            submit_order()
         elif draft.get("state") in ("address", "resources", "sender", "receiver") and not command.startswith(
             "/"
         ):
