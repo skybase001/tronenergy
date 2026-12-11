@@ -92,9 +92,9 @@ def order_text(order, network):
     if not order.get("payment"):
         rows.append(("审批截止", local_time(order.get("approval_expires_at")).replace(" 北京时间", "")))
     rows.extend([
-        ("<b>交付时间</b>", local_time(order.get("delivered_at")).replace(" 北京时间", "")),
-        ("<b>到期时间</b>", local_time(order.get("expires_at")).replace(" 北京时间", "")),
-        ("<b>退款登记</b>", {"PENDING_MANUAL": "待人工退款", "MANUALLY_REFUNDED": "已登记退款"}.get(
+        ("交付时间", local_time(order.get("delivered_at")).replace(" 北京时间", "")),
+        ("到期时间", local_time(order.get("expires_at")).replace(" 北京时间", "")),
+        ("退款登记", {"PENDING_MANUAL": "待人工退款", "MANUALLY_REFUNDED": "已登记退款"}.get(
             order.get("refund_status"), order.get("refund_status") or "无")),
     ])
     lines = [
@@ -132,8 +132,8 @@ def payment_text(payment):
         price_table([
             ("网络", str(payment["network"])),
             ("支付币种", "TRX"),
-            ("精确应付", f"<code>{trx(payment['expected_amount_sun'])} TRX</code><b>（点击复制）</b>"),
-            ("识别尾差", f"<code>{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX</code>"),
+            ("精确应付", f"{trx(payment['expected_amount_sun'])} TRX"),
+            ("识别尾差", f"{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX"),
             ("付款截止", local_time(payment["expires_at"]).replace(" 北京时间", "")),
         ]),
         "<i>时间为北京时间（UTC+8）</i>",
@@ -161,10 +161,13 @@ def price_table(rows):
     amount_width = max(text_width(amount) for _, amount in rows)
     table_width = max(32, label_width + amount_width + 2)
     return (
+        "<pre>"
+        +
         escape("\n".join(
             label + " " * (table_width - text_width(label) - text_width(amount)) + amount
             for label, amount in rows
         ))
+        + "</pre>"
     )
 
 
