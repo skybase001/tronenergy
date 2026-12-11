@@ -126,21 +126,22 @@ def payment_text(payment):
         "REVIEW": "待运营核实，请勿重复付款",
     }.get(payment["status"], payment["status"])
     return "\n".join([
+        "\n",
         "<b>💳 付款详情</b>",
         escape(status),
         price_table([
             ("网络", str(payment["network"])),
             ("支付币种", "TRX"),
-            ("精确应付", f"{trx(payment['expected_amount_sun'])} TRX"),
-            ("识别尾差", f"{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX"),
+            ("精确应付", f"<code>{trx(payment['expected_amount_sun'])} TRX</code><b>（点击复制）</b>"),
+            ("识别尾差", f"<code>{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX</code>"),
             ("付款截止", local_time(payment["expires_at"]).replace(" 北京时间", "")),
         ]),
         "<i>时间为北京时间（UTC+8）</i>",
         f"<b>付款地址</b>\n<code>{escape(payment['payer_address'])}</code>",
-        f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>",
-        "仅待付款状态可付款，请从指定个人钱包一次性支付准确金额，不要四舍五入",
-        "不支持交易所提现、代付、分笔或 USDT",
-        "链上确认后自动交付，请勿重复付款，如已付款请联系客服核实",
+        f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>\n",
+        "❗<b>请从指定个人钱包一次性支付准确金额，不要四舍五入</b>",
+        "❗<b>不支持交易所提现、代付、分笔或 USDT</b>",
+        "❗<b>链上确认后自动交付，请勿重复付款，如已付款请联系客服核实</b>",
     ])
 
 
@@ -160,12 +161,10 @@ def price_table(rows):
     amount_width = max(text_width(amount) for _, amount in rows)
     table_width = max(32, label_width + amount_width + 2)
     return (
-        "<pre>"
-        + escape("\n".join(
+        escape("\n".join(
             label + " " * (table_width - text_width(label) - text_width(amount)) + amount
             for label, amount in rows
         ))
-        + "</pre>"
     )
 
 
