@@ -2,17 +2,23 @@ x-app: &app
   image: ${TE_IMAGE}
   env_file: .env
   network_mode: host
+  volumes:
+    - ${TE_LOG_HOST_DIR:-./logs}:/var/log/tronenergy
   environment: &env
     TE_NO: 1
+    TE_LOG_DIR: /var/log/tronenergy
 
 x-telegram: &telegram
   image: ${TE_IMAGE}
   #profiles: [telegram]
   restart: unless-stopped
   network_mode: host
+  volumes:
+    - ${TE_LOG_HOST_DIR:-./logs}:/var/log/tronenergy
   env_file: .env
   # Intentionally no shared env_file: no admin/internal/signing secrets in the bot.
   environment: &telegram-env
+    TE_LOG_DIR: /var/log/tronenergy
     TE_TG_ORDER_POLL_SECONDS: ${TE_TG_ORDER_POLL_SECONDS:-15}
     TE_TG_SESSION_TTL_SECONDS: ${TE_TG_SESSION_TTL_SECONDS:-900}
     TE_TG_INVITE_TTL_SECONDS: ${TE_TG_INVITE_TTL_SECONDS:-900}

@@ -166,7 +166,7 @@ def fulfill_one():
 
 def main():
     cfg = settings()
-    configure(cfg.log_level)
+    configure(cfg.log_level, service="payment-worker")
     if not cfg.payments_enabled:
         log.info("payments_disabled")
         return

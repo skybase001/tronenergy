@@ -19,7 +19,7 @@ def internal(x_internal_token: str = Header(default="")):
 
 
 def app(name):
-    configure(settings().log_level)
+    configure(settings().log_level, service=name)
     application = FastAPI(title=name, version="0.1.0")
     log = logging.getLogger(name)
 

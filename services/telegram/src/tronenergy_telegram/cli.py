@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--tenant")
     parser.add_argument("--user-id", type=int)
     args = parser.parse_args()
-    configure()
+    configure(service="telegram-cli")
     cfg = settings()
     try:
         if args.command == "invite":

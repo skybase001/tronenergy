@@ -242,7 +242,7 @@ def datetime_value(value):
 
 
 def main():
-    configure(settings().log_level)
+    configure(settings().log_level, service="telegram-worker")
     # Both httpx INFO and httpcore DEBUG contain token-bearing Telegram URLs.
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     try:

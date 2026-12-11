@@ -92,8 +92,8 @@ def order_text(order, network):
     if not order.get("payment"):
         rows.append(("审批截止", local_time(order.get("approval_expires_at")).replace(" 北京时间", "")))
     rows.extend([
-        ("交付时间", local_time(order.get("delivered_at")).replace(" 北京时间", "")),
-        ("到期时间", local_time(order.get("expires_at")).replace(" 北京时间", "")),
+        ("交付时间（UTC+8）", local_time(order.get("delivered_at")).replace(" 北京时间", "")),
+        ("到期时间（UTC+8）", local_time(order.get("expires_at")).replace(" 北京时间", "")),
         ("退款登记", {"PENDING_MANUAL": "待人工退款", "MANUALLY_REFUNDED": "已登记退款"}.get(
             order.get("refund_status"), order.get("refund_status") or "无")),
     ])
@@ -102,7 +102,6 @@ def order_text(order, network):
         "<b>订单状态： </b>" + "<code>" + escape(STATES.get(order["status"], order["status"])) + "</code>",
         f"<b>订单号</b>\n<code>{escape(order['id'])}</code>",
         price_table(rows),
-        "<i>时间均为北京时间（UTC+8）</i>",
         f"<b>接收地址</b>\n<code>{escape(order['receiver'])}</code>",
     ]
     host = {"nile": "nile.tronscan.org", "shasta": "shasta.tronscan.org", "mainnet": "tronscan.org"}[network]
@@ -132,11 +131,11 @@ def payment_text(payment):
             ("支付币种", "TRX"),
             ("精确应付", f"{trx(payment['expected_amount_sun'])} TRX"),
             ("识别尾差", f"{trx(payment['expected_amount_sun'] - payment['base_amount_sun'])} TRX"),
-            ("付款截止", local_time(payment["expires_at"]).replace(" 北京时间", "")),
+            ("付款截止（UTC+8）", local_time(payment["expires_at"]).replace(" 北京时间", "")),
         ]),
-        "<i>时间为北京时间（UTC+8）</i>",
         f"<b>付款地址</b>\n<code>{escape(payment['payer_address'])}</code>",
         f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>",
+        f"<b>应付金额</b>\n<code>{trx(payment['expected_amount_sun'])} TRX</code><b>（点击复制）</b>",
         "➖︎➖︎➖︎➖︎➖︎"+"<b>💕 温馨提示</b>"+"➖︎➖︎➖︎➖︎➖︎",
         "❗<b>请从指定个人钱包一次性支付准确金额，不要四舍五入</b>",
         "❗<b>不支持交易所提现、代付、分笔或 USDT</b>",

@@ -23,3 +23,7 @@ Thumbs.db
 *.key
 secrets/
 config/local/telegram-customers.json
+
+# Rotated service logs
+logs/
+*.log.[0-9]*

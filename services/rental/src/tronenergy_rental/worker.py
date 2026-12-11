@@ -94,7 +94,7 @@ def tick(owner):
 
 
 def main():
-    configure(settings().log_level)
+    configure(settings().log_level, service="rental-worker")
     owner = str(uuid4())
     while True:
         try:

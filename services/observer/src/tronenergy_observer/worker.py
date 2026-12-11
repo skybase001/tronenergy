@@ -24,7 +24,7 @@ def tick():
 
 
 def main():
-    configure(settings().log_level)
+    configure(settings().log_level, service="observer-worker")
     log = logging.getLogger("observer-worker")
     while True:
         try:
