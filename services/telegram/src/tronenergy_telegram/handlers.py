@@ -431,7 +431,7 @@ def handle(update):
             )
             draft["state"] = "payment_review"
             done(
-                f"<b>付款地址</b>：\n<code>{draft['payer_address']}</code>\n<b>基础租金</b>：{trx(draft['quote']['price_sun'])} TRX\n"
+                f"<b>付款地址</b>：\n<code>{draft['payer_address']}</code>\n<b>基础租金</b>：{trx(draft['quote']['price_sun'])} TRX\n",
                 #"<b>最终应付</b>包含识别尾差，创建付款单后显示；请先确认并获取付款信息。",
                 [("生成付款单", "pay_submit"), ("返回首页", "help")],
             )
