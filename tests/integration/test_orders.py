@@ -121,3 +121,42 @@ def test_lifecycle_and_stale_claim(database):
     with transaction() as conn:
         assert one(conn, "SELECT status FROM orders WHERE id=%s", (oid,))["status"] == "COMPLETED"
         assert one(conn, "SELECT status FROM reservations WHERE order_id=%s", (oid,))["status"] == "RELEASED"
+
+
+def test_same_pair_allocation_still_accounts_for_capacity(database):
+    seed()
+    first, second, third = order(), order(), order()
+    for oid in (first, second):
+        snap = snapshot()
+        snap[0]["max_delegatable_sun"] = 4_000_000
+        with transaction() as conn:
+            approve(conn, oid, "admin", Approval(reason="paid", settlement_reference="ref"), snap)
+    snap = snapshot()
+    snap[0]["max_delegatable_sun"] = 4_000_000
+    with pytest.raises(Error) as caught:
+        with transaction() as conn:
+            approve(conn, third, "admin", Approval(reason="paid", settlement_reference="ref"), snap)
+    assert caught.value.code == "INSUFFICIENT_CAPACITY"
+
+
+def test_waiting_for_pair_does_not_exhaust_retries(database, monkeypatch):
+    from tronenergy_rental import worker
+
+    seed()
+    oid = order()
+    with transaction() as conn:
+        approve(conn, oid, "admin", Approval(reason="paid", settlement_reference="ref"), snapshot())
+        conn.execute("UPDATE outbox_tasks SET attempts=20")
+
+    def call(*args):
+        if args[1] == "GET":
+            raise Error("NOT_FOUND", "not created", 404)
+        raise Error("DELEGATION_BUSY", "waiting", 503, True)
+
+    monkeypatch.setattr(worker, "call", call)
+    worker.tick("test-worker")
+    with transaction() as conn:
+        task = one(conn, "SELECT * FROM outbox_tasks WHERE order_id=%s", (oid,))
+    assert task["status"] == "PENDING"
+    assert task["attempts"] == 20
+    assert task["owner"] is None

@@ -126,7 +126,7 @@ def payment_text(payment):
     }.get(payment["status"], payment["status"])
     return "\n".join([
         "➖︎➖︎➖︎➖︎➖︎"+"<b>💳 付款详情</b>"+"➖︎➖︎➖︎➖︎➖︎",
-        "<b>付款状态</b> "+ "<code>" + escape(status) + "</code> ",
+        "<b>付款状态： </b> "+ "<code>" + escape(status) + "</code> ",
         price_table([
             ("网络", str(payment["network"])),
             ("支付币种", "TRX"),

@@ -112,13 +112,7 @@ def approve(conn, oid, actor, data, snapshots, *, reserve_only=False):
                             WHERE pool_id=%s AND resource_type=%s AND status='HELD'""",
             (pool["id"], order["resource_type"]),
         )["value"]
-        duplicate = one(
-            conn,
-            """SELECT id FROM orders WHERE pool_id=%s AND receiver=%s AND resource_type=%s
-                                AND status IN ('WAITING_PAYMENT','RESERVED','DELEGATING','ACTIVE','RECLAIMING','RECONCILING')""",
-            (pool["id"], order["receiver"], order["resource_type"]),
-        )
-        if duplicate or snap["max_delegatable_sun"] - held < order["stake_sun"]:
+        if snap["max_delegatable_sun"] - held < order["stake_sun"]:
             continue
         conn.execute("UPDATE pools SET version=version+1 WHERE id=%s", (pool["id"],))
         conn.execute(

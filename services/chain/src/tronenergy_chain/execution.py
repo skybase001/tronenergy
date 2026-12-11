@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import time
+from contextlib import contextmanager
 
 import httpx
 from psycopg.types.json import Jsonb
@@ -41,11 +42,8 @@ def public_operation(row):
     }
 
 
-def execute(oid, action):
-    if action not in ("DELEGATE", "RECLAIM"):
-        raise Error("INVALID_ACTION", "unsupported action", 422)
-    cfg = settings()
-    order = context(oid)
+@contextmanager
+def pool_guard(order):
     lock = int.from_bytes(hashlib.sha256(order["pool_id"].encode()).digest()[:8], "big", signed=True)
     # Session lock serializes a pool while short DB transactions commit before network calls.
     # Failover of this write path still requires fencing the old process (see operations guide).
@@ -56,10 +54,41 @@ def execute(oid, action):
             guard.autocommit = False
             raise Error("POOL_BUSY", "pool has an operation in flight", 503, True)
         try:
-            return _execute(order, action, cfg)
+            yield
         finally:
             guard.execute("SELECT pg_advisory_unlock(%s)", (lock,))
             guard.autocommit = False
+
+
+def execute(oid, action):
+    if action not in ("DELEGATE", "RECLAIM"):
+        raise Error("INVALID_ACTION", "unsupported action", 422)
+    order = context(oid)
+    with pool_guard(order):
+        # Refresh after acquiring the lock, not before waiting for another caller.
+        return _execute(context(oid), action, settings())
+
+
+def delegation_position(conn, order):
+    """Confirmed transaction deltas, independent of delayed rental status updates."""
+    params = (order["pool_id"], order["receiver"], order["resource_type"])
+    pending = one(
+        conn,
+        """SELECT c.id FROM chain_operations c JOIN orders o ON o.id=c.order_id
+        WHERE o.pool_id=%s AND o.receiver=%s AND o.resource_type=%s
+          AND c.status NOT IN ('CONFIRMED','FAILED') LIMIT 1""",
+        params,
+    )
+    balance = one(
+        conn,
+        """SELECT COALESCE(sum(CASE WHEN c.action='DELEGATE'
+        THEN o.stake_sun ELSE -o.stake_sun END),0) AS value
+        FROM chain_operations c JOIN orders o ON o.id=c.order_id
+        WHERE o.pool_id=%s AND o.receiver=%s AND o.resource_type=%s
+          AND c.status='CONFIRMED'""",
+        params,
+    )["value"]
+    return int(balance), pending
 
 
 def _execute(order, action, cfg):
@@ -77,13 +106,22 @@ def _execute(order, action, cfg):
     if action == "DELEGATE" and order["paused"]:
         raise Error("POOL_PAUSED", "pool is paused", 503)
     if not op:
+        with transaction() as conn:
+            before, pending = delegation_position(conn, order)
+        if pending:
+            raise Error(
+                "DELEGATION_BUSY", "previous operation awaits confirmation or reconciliation", 503, True
+            )
+        actual = rpc().delegated(order["address"], order["receiver"], order["resource_type"])
+        if before < 0 or actual != before:
+            raise Error("UNTRACKED_DELEGATION", "delegation balance does not match confirmed operations")
+        after = before + (order["stake_sun"] if action == "DELEGATE" else -order["stake_sun"])
+        if after < 0:
+            raise Error("UNTRACKED_DELEGATION", "insufficient tracked delegation to reclaim")
         if action == "DELEGATE":
             rpc().receiver(order["receiver"])
             if rpc().capacity(order["address"], order["resource_type"]) < order["stake_sun"]:
                 raise Error("INSUFFICIENT_CAPACITY", "pool capacity changed", 503, True)
-            # Do not merge platform orders with pre-existing, untracked delegation.
-            if rpc().delegated(order["address"], order["receiver"], order["resource_type"]):
-                raise Error("UNTRACKED_DELEGATION", "existing delegation requires reconciliation")
         method = "delegateresource" if action == "DELEGATE" else "undelegateresource"
         payload = {
             "owner_address": order["address"],
@@ -100,9 +138,9 @@ def _execute(order, action, cfg):
         validate_transaction(tx, order, action, cfg.permission_id)
         with transaction() as conn:
             conn.execute(
-                """INSERT INTO chain_operations(id,order_id,action,txid,raw_tx)
-                            VALUES (%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""",
-                (opid, order["id"], action, tx["txID"], Jsonb(tx)),
+                """INSERT INTO chain_operations(id,order_id,action,txid,raw_tx,expected_delegated_sun)
+                            VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""",
+                (opid, order["id"], action, tx["txID"], Jsonb(tx), after),
             )
             audit(conn, "chain-service", "TRANSACTION_PREPARED", opid, {"txid": tx["txID"]})
             op = one(conn, "SELECT * FROM chain_operations WHERE id=%s", (opid,))
@@ -155,6 +193,15 @@ def _execute(order, action, cfg):
 
 def observe(opid):
     with transaction() as conn:
+        op = one(conn, "SELECT order_id FROM chain_operations WHERE id=%s", (opid,))
+    if not op:
+        raise Error("NOT_FOUND", "operation not found", 404)
+    with pool_guard(context(op["order_id"])):
+        return _observe(opid)
+
+
+def _observe(opid):
+    with transaction() as conn:
         conn.execute("UPDATE chain_operations SET observed_at=now() WHERE id=%s", (opid,))
         op = one(conn, "SELECT * FROM chain_operations WHERE id=%s", (opid,))
     if not op:
@@ -177,7 +224,13 @@ def observe(opid):
     if success:
         order = context(op["order_id"])
         amount = rpc().delegated(order["address"], order["receiver"], order["resource_type"])
-        expected = order["stake_sun"] if op["action"] == "DELEGATE" else 0
+        expected = op["expected_delegated_sun"]
+        if expected is None:
+            # Pre-migration operations were prepared under the single-order invariant.
+            # Confirmed deltas also permit recovery after newer operations on other orders.
+            with transaction() as conn:
+                before, _ = delegation_position(conn, order)
+            expected = before + (order["stake_sun"] if op["action"] == "DELEGATE" else -order["stake_sun"])
         if amount != expected:
             status = "RECONCILING"
     with transaction() as conn:

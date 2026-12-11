@@ -78,7 +78,18 @@ def tick(owner):
             "task_retry",
             extra={"order_id": task["order_id"], "error_type": type(exc).__name__, "error_code": code},
         )
-        finish(task, "BLOCKED" if task["attempts"] >= 10 else "PENDING", code)
+        # Waiting for another order is normal scheduling, not a failed transaction attempt.
+        if code in ("DELEGATION_BUSY", "POOL_BUSY"):
+            with transaction() as conn:
+                conn.execute(
+                    """UPDATE outbox_tasks SET status='PENDING',last_error=%s,
+                    available_at=now()+interval '5 seconds',owner=NULL,lease_until=NULL,
+                    attempts=GREATEST(attempts-1,0)
+                    WHERE id=%s AND owner=%s AND claim_version=%s""",
+                    (code, task["id"], task["owner"], task["claim_version"]),
+                )
+        else:
+            finish(task, "BLOCKED" if task["attempts"] >= 10 else "PENDING", code)
         return True
 
 
