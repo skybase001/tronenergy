@@ -137,6 +137,7 @@ def payment_text(payment):
         "<i>时间为北京时间（UTC+8）</i>",
         f"<b>付款地址</b>\n<code>{escape(payment['payer_address'])}</code>",
         f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>\n",
+        "➖︎➖︎➖︎➖︎➖︎"+"<b>💕 温馨提示</b>"+"➖︎➖︎➖︎➖︎➖︎",
         "❗<b>请从指定个人钱包一次性支付准确金额，不要四舍五入</b>",
         "❗<b>不支持交易所提现、代付、分笔或 USDT</b>",
         "❗<b>链上确认后自动交付，请勿重复付款，如已付款请联系客服核实</b>",
