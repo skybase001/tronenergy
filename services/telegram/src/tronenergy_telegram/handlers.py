@@ -46,9 +46,9 @@ STATES = {
     "DELEGATING": "正在交付",
     "ACTIVE": "资源已到账，租赁中",
     "RECLAIMING": "租期结束，正在回收",
-    "COMPLETED": "已完成",
+    "COMPLETED": "✅️ 已完成",
     "RECONCILING": "正在核验链上结果，请勿重复下单",
-    "FAILED": "交付失败，请联系客服",
+    "FAILED": "❌ 交付失败，请联系客服",
     "CANCELLED": "已取消",
     "EXPIRED": "订单已过期，请勿付款；如已付款请联系客服核实",
 }
@@ -98,9 +98,8 @@ def order_text(order, network):
             order.get("refund_status"), order.get("refund_status") or "无")),
     ])
     lines = [
-        "<b>📋 订单详情</b>",
-        "<b>订单状态</b>",
-        "<code>" + escape(STATES.get(order["status"], order["status"])) + "</code>",
+        "➖︎➖︎➖︎➖︎➖︎"+"<b>📋 订单详情</b>" + "➖︎➖︎➖︎➖︎➖︎",
+        "<b>订单状态</b>" + "<code>" + escape(STATES.get(order["status"], order["status"])) + "</code>",
         f"<b>订单号</b>\n<code>{escape(order['id'])}</code>",
         price_table(rows),
         "<i>时间均为北京时间（UTC+8）</i>",
@@ -126,8 +125,7 @@ def payment_text(payment):
         "REVIEW": "待运营核实，请勿重复付款",
     }.get(payment["status"], payment["status"])
     return "\n".join([
-        "\n",
-        "<b>💳 付款详情</b>",
+        "➖︎➖︎➖︎➖︎➖︎"+"<b>💳 付款详情</b>"+"➖︎➖︎➖︎➖︎➖︎",
         escape(status),
         price_table([
             ("网络", str(payment["network"])),
