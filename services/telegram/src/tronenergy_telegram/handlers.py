@@ -92,9 +92,9 @@ def order_text(order, network):
     if not order.get("payment"):
         rows.append(("审批截止", local_time(order.get("approval_expires_at")).replace(" 北京时间", "")))
     rows.extend([
-        ("交付时间", local_time(order.get("delivered_at")).replace(" 北京时间", "")),
-        ("到期时间", local_time(order.get("expires_at")).replace(" 北京时间", "")),
-        ("退款登记", {"PENDING_MANUAL": "待人工退款", "MANUALLY_REFUNDED": "已登记退款"}.get(
+        ("<b>交付时间</b>", local_time(order.get("delivered_at")).replace(" 北京时间", "")),
+        ("<b>到期时间</b>", local_time(order.get("expires_at")).replace(" 北京时间", "")),
+        ("<b>退款登记</b>", {"PENDING_MANUAL": "待人工退款", "MANUALLY_REFUNDED": "已登记退款"}.get(
             order.get("refund_status"), order.get("refund_status") or "无")),
     ])
     lines = [
@@ -401,7 +401,7 @@ def handle(update):
                 else "下单后等待人工核实与资源分配；锁价不代表预占库存。"
             )
             done(
-                f"请确认租赁\n资源：{draft['resource_type']}\n数量：{draft['target_units']:,}\n接收地址：{draft['receiver_address']}\n租期：{duration} 秒（交付后开始）\n租金：{trx(quote['price_sun'])} TRX\n报价截止：{local_time(quote['expires_at'])}\n{next_step}",
+                f"<b>请确认租赁信息，核对资源接收地址是否正确！</b>\n\n<b>资源</b>：{draft['resource_type']}\n<b>数量</b>：{draft['target_units']:,}\n<b>接收地址</b>：\n<code>{draft['receiver_address']}</code>\n<b>租期</b>：{duration} 秒（交付后开始）\n<b>租金</b>：{trx(quote['price_sun'])} TRX\n<b>报价截止</b>：{local_time(quote['expires_at'])}\n{next_step}",
                 [("确认下单", "submit"), ("修改地址", "edit_address"), ("重新报价", "requote")],
             )
         elif command == "edit_address" and draft.get("state") == "review":
@@ -415,7 +415,6 @@ def handle(update):
             draft["state"] = "payer"
             done(
                 "请输入将用于支付 TRX 的个人钱包地址（可与资源接收地址不同）。\n"
-                "系统将生成精确付款金额，识别尾差最多 0.009999 TRX，计入实收。\n"
                 "此步骤不证明钱包所有权。不支持交易所提现或代付；生成付款单前请勿转账。"
             )
         elif draft.get("state") == "payer" and not command.startswith("/"):
@@ -432,9 +431,9 @@ def handle(update):
             )
             draft["state"] = "payment_review"
             done(
-                f"付款地址：{draft['payer_address']}\n最新基础租金：{trx(draft['quote']['price_sun'])} TRX\n"
-                "最终应付包含识别尾差，创建付款单后显示；请先确认并获取付款信息。",
-                [("同意尾差并生成付款单", "pay_submit"), ("返回首页", "help")],
+                f"<b>付款地址</b>：\n<code>{draft['payer_address']}</code>\n<b>基础租金</b>：{trx(draft['quote']['price_sun'])} TRX\n"
+                #"<b>最终应付</b>包含识别尾差，创建付款单后显示；请先确认并获取付款信息。",
+                [("生成付款单", "pay_submit"), ("返回首页", "help")],
             )
         elif (command == "submit" and draft.get("state") == "review") or (
             command == "pay_submit" and draft.get("state") == "payment_review"
@@ -453,11 +452,9 @@ def handle(update):
             oid = result["order_id"]
             draft = {}
             done(
-                ("订单:" + oid + "\n" + payment_text(result["payment"]))
+                ("<b>订单:</b> " + "<code>" + oid + "</code>\n" + payment_text(result["payment"]))
                 if result.get("payment")
-                else "订单已创建，待人工确认。\n订单"
-                + oid
-                + "\n请联系运营核实。此客户端不收款、不自动审批。",
+                else "<b>订单已创建，待人工确认。</b>\n<b>订单</b>: " + oid + "\n请联系运营核实。此客户端不收款、不自动审批。",
                 [("查看订单", "order:" + oid)],
                 oid,
             )
