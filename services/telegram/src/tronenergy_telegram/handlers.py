@@ -421,6 +421,7 @@ def handle(update):
             )
             draft.update(state="review", duration_seconds=duration, quote=quote)
             next_step = (
+                "<i>信息无误后请点击确认下单</i>"
                 if catalog.get("payments_enabled")
                 else "下单后等待人工核实与资源分配；锁价不代表预占库存。"
             )
