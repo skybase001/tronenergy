@@ -126,3 +126,38 @@ def test_unavailable_tier_does_not_request_estimates(upstream):
 def test_unsupported_network_never_falls_back_to_mainnet(upstream):
     assert tenergy.fetch_prices("shasta")["observed_at"] is None
     assert upstream[1] == []
+
+
+def test_live_quote_uses_exact_total(upstream):
+    result = tenergy.fetch_quote("nile", "ENERGY", 65000, 3600)
+    assert result["price_sun"] == 1637345
+    assert result["price_version"].startswith("tenergy:1h:")
+    assert len(upstream[1]) == 2
+
+
+@pytest.mark.parametrize("duration", [900, 86400])
+def test_live_quote_matches_duration(upstream, duration):
+    upstream[0]["items"][0]["tier"] = {900: "15m", 86400: "1d"}[duration]
+    assert tenergy.fetch_quote("nile", "ENERGY", 65000, duration)["price_sun"] == 1637345
+
+
+@pytest.mark.parametrize("case", ["expired", "network", "unavailable", "limit", "duration", "http"])
+def test_live_quote_fails_closed(upstream, case):
+    from tronenergy_domain.models import Error
+
+    table, calls, failures = upstream
+    if case == "expired":
+        table["valid_until"] = "2000-01-01T00:00:00Z"
+    elif case == "network":
+        table["network"] = "mainnet"
+    elif case == "unavailable":
+        table["items"][0]["available"] = False
+    elif case == "limit":
+        table["items"][0]["max_amount"] = 100
+    elif case == "duration":
+        table["items"][0]["tier"] = "1d"
+    else:
+        failures.add(65000)
+    with pytest.raises(Error) as exc:
+        tenergy.fetch_quote("nile", "ENERGY", 65000, 3600)
+    assert exc.value.code == "PRICING_UNAVAILABLE"

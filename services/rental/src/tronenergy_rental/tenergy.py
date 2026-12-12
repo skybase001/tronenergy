@@ -1,10 +1,13 @@
-"""Public informational prices only; never creates quotes, orders or payments."""
+"""Tenergy market prices and live estimates used to price local quotes."""
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal
 
 import httpx
+from tronenergy_domain.models import Error
+
+HOSTS = {"nile": "https://api-nile.tenergy.me/v1", "mainnet": "https://api.tenergy.me/v1"}
 
 
 def timestamp(value):
@@ -32,11 +35,10 @@ def fetch_prices(network):
         "tiers": {},
         **empty_tier(),
     }
-    hosts = {"nile": "https://api-nile.tenergy.me/v1", "mainnet": "https://api.tenergy.me/v1"}
-    if network not in hosts:
+    if network not in HOSTS:
         return result
     try:
-        with httpx.Client(base_url=hosts[network], timeout=5, follow_redirects=False) as client:
+        with httpx.Client(base_url=HOSTS[network], timeout=5, follow_redirects=False) as client:
             response = client.get("/prices")
             response.raise_for_status()
             table = response.json()
@@ -89,3 +91,48 @@ def fetch_prices(network):
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return result
     return result
+
+
+def fetch_quote(network, resource, units, duration_seconds):
+    """Fetch an exact total including upstream fees; never use a local fallback."""
+    if network not in HOSTS:
+        raise Error("PRICING_UNAVAILABLE", "Tenergy pricing unavailable for this network", 503)
+    resource = resource.lower()
+    try:
+        with httpx.Client(base_url=HOSTS[network], timeout=5, follow_redirects=False) as client:
+            response = client.get("/prices")
+            response.raise_for_status()
+            table = response.json()
+            valid_until = timestamp(table["valid_until"])
+            if table["network"] != network or valid_until <= datetime.now(timezone.utc):
+                raise ValueError("invalid price snapshot")
+            timestamp(table["as_of"])
+            selected = None
+            for row in table["items"]:
+                tier = row["tier"]
+                scale = {"m": 60, "h": 3600, "d": 86400}.get(tier[-1:])
+                if (scale and tier[:-1].isdigit() and int(tier[:-1]) * scale == duration_seconds
+                        and row["resource"] == resource and row.get("available") is True
+                        and row["min_amount"] <= units <= row["max_amount"]):
+                    selected = tier
+                    break
+            if selected is None:
+                raise Error("PRICING_UNAVAILABLE", "Tenergy has no available price for this package", 503)
+            response = client.get(
+                "/estimate", params={"resource": resource, "amount": units, "tier": selected}
+            )
+            response.raise_for_status()
+            data = response.json()
+            if data["resource"] != resource or data["tier"] != selected or data["amount"] != units:
+                raise ValueError("estimate mismatch")
+            timestamp(data["as_of"])
+            total = amount(data["total_amount_sun"])
+            if total <= 0 or valid_until <= datetime.now(timezone.utc):
+                raise ValueError("invalid or expired estimate")
+            return {
+                "price_sun": total,
+                "price_version": f"tenergy:{selected}:{data['as_of']}",
+                "valid_until": valid_until,
+            }
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        raise Error("PRICING_UNAVAILABLE", "Tenergy live pricing unavailable", 503, True) from None
