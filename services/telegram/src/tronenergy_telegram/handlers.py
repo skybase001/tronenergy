@@ -421,7 +421,6 @@ def handle(update):
             )
             draft.update(state="review", duration_seconds=duration, quote=quote)
             next_step = (
-                "下一步填写付款地址；生成付款单时检查并预占资源。当前报价尚未预占库存。"
                 if catalog.get("payments_enabled")
                 else "下单后等待人工核实与资源分配；锁价不代表预占库存。"
             )
@@ -442,9 +441,9 @@ def handle(update):
                 "➖︎➖︎➖︎➖︎➖︎"+"<b>💳 请输入付款钱包地址</b>"+"➖︎➖︎➖︎➖︎➖︎\n"
                 "请输入将用于支付 TRX 的个人钱包地址（可与资源接收地址不同）\n"
                 "➖︎➖︎➖︎➖︎➖︎"+"<b>⚠️ 注意事项</b>"+"➖︎➖︎➖︎➖︎➖︎\n"
-                "此步骤不证明钱包所有权\n"
-                "不支持交易所提现或代付\n"
-                "提交地址后将直接生成付款单,生成付款单前请勿转账"
+                "❗ 此步骤不证明钱包所有权\n"
+                "❗ 不支持交易所提现或代付\n"
+                "❗ 提交地址后将直接生成付款单,生成付款单前请勿转账"
 
             )
         elif draft.get("state") == "payer" and not command.startswith("/"):
