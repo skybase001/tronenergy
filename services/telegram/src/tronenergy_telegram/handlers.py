@@ -135,7 +135,7 @@ def payment_text(payment):
         ]),
         f"<b>付款地址</b>\n<code>{escape(payment['payer_address'])}</code>",
         f"<b>收款地址</b>\n<code>{escape(payment['receiver_address'])}</code>",
-        f"<b>应付金额</b>\n<code>{trx(payment['expected_amount_sun'])} TRX</code><b>（点击复制）</b>",
+        f"<b>应付金额</b>\n<code>{trx(payment['expected_amount_sun'])}</code><b> TRX（点击复制）</b>",
         "➖︎➖︎➖︎➖︎➖︎"+"<b>💕 温馨提示</b>"+"➖︎➖︎➖︎➖︎➖︎",
         "❗<b>请从指定个人钱包一次性支付准确金额，不要四舍五入</b>",
         "❗<b>不支持交易所提现、代付、分笔或 USDT</b>",

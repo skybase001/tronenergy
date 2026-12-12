@@ -114,9 +114,17 @@ def _execute(order, action, cfg):
             )
         actual = rpc().delegated(order["address"], order["receiver"], order["resource_type"])
         if before < 0 or actual != before:
+            logging.getLogger(__name__).error(
+                "委托余额不一致: order_id=%s 数据库余额=%s 链上余额=%s",
+                order["id"], before, actual,
+            )
             raise Error("UNTRACKED_DELEGATION", "delegation balance does not match confirmed operations")
         after = before + (order["stake_sun"] if action == "DELEGATE" else -order["stake_sun"])
         if after < 0:
+            logging.getLogger(__name__).error(
+                "委托余额不足: order_id=%s 数据库余额=%s",
+                order["id"], after,
+            )
             raise Error("UNTRACKED_DELEGATION", "insufficient tracked delegation to reclaim")
         if action == "DELEGATE":
             rpc().receiver(order["receiver"])

@@ -218,7 +218,7 @@ def track_one():
                         conn,
                         binding["user_id"],
                         binding["chat_id"],
-                        f"订单：{order['id']}\n{message}\n退款登记：{order.get('refund_status') or '无'}\n使用 /orders 查看详情。",
+                        f"<b>订单：</b><code>{order['id']}</code>\n{message}\n<b>退款登记：</b><code>{order.get('refund_status') or '无'}</code>\n<b>使用 /orders 查看详情。</b>",
                         notification_id=f"order:{settings().bot_id}:{binding['user_id']}:{order['id']}:{fingerprint}",
                     )
                 conn.execute(
