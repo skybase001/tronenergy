@@ -123,6 +123,41 @@ def test_lifecycle_and_stale_claim(database):
         assert one(conn, "SELECT status FROM reservations WHERE order_id=%s", (oid,))["status"] == "RELEASED"
 
 
+@pytest.mark.parametrize("action,result_status", [
+    ("DELEGATE", "RECONCILING"),
+    ("RECLAIM", "RECONCILING"),
+    ("RECLAIM", "FAILED"),
+])
+def test_repeated_reconciliation_is_idempotent(database, action, result_status):
+    seed()
+    oid = order()
+    with transaction() as conn:
+        approve(conn, oid, "admin", Approval(reason="paid", settlement_reference="ref"), snapshot())
+    confirmed = {"status": "CONFIRMED", "block_timestamp": int(now().timestamp() * 1000), "txid": "tx"}
+    if action == "RECLAIM":
+        apply_result(oid, "DELEGATE", confirmed)
+        with transaction() as conn:
+            conn.execute("UPDATE orders SET expires_at=now()-interval '1 second' WHERE id=%s", (oid,))
+        schedule_due()
+    result = {"status": result_status, "txid": "uncertain"}
+    apply_result(oid, action, result)
+    with transaction() as conn:
+        before = one(conn, "SELECT status,version FROM orders WHERE id=%s", (oid,))
+    assert before["status"] == "RECONCILING"
+    for _ in range(3):
+        apply_result(oid, action, result)
+    with transaction() as conn:
+        assert one(conn, "SELECT status,version FROM orders WHERE id=%s", (oid,)) == before
+        assert one(conn, "SELECT count(*) AS n FROM order_events WHERE order_id=%s AND type='RECONCILING'",
+                   (oid,))["n"] == 1
+    # Continued observation must still accept a late confirmation.
+    apply_result(oid, action, confirmed)
+    with transaction() as conn:
+        assert one(conn, "SELECT status FROM orders WHERE id=%s", (oid,))["status"] == (
+            "ACTIVE" if action == "DELEGATE" else "COMPLETED"
+        )
+
+
 def test_same_pair_allocation_still_accounts_for_capacity(database):
     seed()
     first, second, third = order(), order(), order()

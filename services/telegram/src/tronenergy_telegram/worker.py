@@ -193,7 +193,6 @@ def track_one():
                 json.dumps(
                     [
                         order["status"],
-                        order.get("version"),
                         order.get("refund_status"),
                         (order.get("payment") or {}).get("status"),
                         soon,

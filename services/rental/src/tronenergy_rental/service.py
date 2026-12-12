@@ -196,7 +196,9 @@ def apply_result(oid, action, result):
                 conn.execute("UPDATE reservations SET status='RELEASED' WHERE order_id=%s", (oid,))
                 conn.execute("UPDATE orders SET refund_status='PENDING_MANUAL' WHERE id=%s", (oid,))
                 transition(conn, order, "FAILED", "observer", {"txid": result.get("txid")})
-            else:
+            elif order["status"] != "RECONCILING":
                 transition(conn, order, "RECONCILING", "observer", {"reason": "reclaim_failed"})
-        elif result["status"] == "RECONCILING" and order["status"] not in ("ACTIVE", "COMPLETED"):
+        elif result["status"] == "RECONCILING" and order["status"] not in (
+            "ACTIVE", "COMPLETED", "RECONCILING"
+        ):
             transition(conn, order, "RECONCILING", "observer")

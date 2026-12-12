@@ -394,6 +394,27 @@ def test_tracking_deduplicates_and_keeps_manual_refund(database, monkeypatch):
         assert one(conn, "SELECT done FROM telegram_tracking")["done"]
 
 
+def test_tracking_ignores_version_only_changes(database, monkeypatch):
+    assert bind(1, 1, invite("tenant"))
+    with transaction() as conn:
+        conn.execute("INSERT INTO telegram_tracking(bot_id,user_id,order_id) VALUES (123,1,'o')")
+    order = {"id": "o", "status": "RECONCILING", "version": 1, "duration_seconds": 3600}
+    monkeypatch.setattr(worker, "api", lambda *a: order)
+    for version in range(1, 4):
+        order["version"] = version
+        with transaction() as conn:
+            conn.execute("UPDATE telegram_bindings SET next_poll_at=now()")
+        assert worker.track_one()
+    with transaction() as conn:
+        assert one(conn, "SELECT count(*) AS n FROM telegram_notifications")["n"] == 1
+        assert not one(conn, "SELECT done FROM telegram_tracking")["done"]
+        conn.execute("UPDATE telegram_bindings SET next_poll_at=now()")
+    order["status"] = "ACTIVE"
+    assert worker.track_one()
+    with transaction() as conn:
+        assert one(conn, "SELECT count(*) AS n FROM telegram_notifications")["n"] == 2
+
+
 def test_estimate_failure_releases_queued_cancel(database, monkeypatch):
     from psycopg.types.json import Jsonb
 
