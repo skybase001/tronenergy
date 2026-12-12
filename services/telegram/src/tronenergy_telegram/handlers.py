@@ -326,7 +326,7 @@ def handle(update):
         elif command in ("/rent", "rent"):
             draft = {"state": "resource"}
             done(
-                "开始新租赁（替换未提交草稿）。请选择资源。",
+                "请选择资源类型",
                 [("Energy", "resource:ENERGY"), ("Bandwidth", "resource:BANDWIDTH")],
             )
         elif command.startswith("resource:") and draft.get("state") == "resource":
@@ -439,8 +439,13 @@ def handle(update):
         elif command == "submit" and draft.get("state") == "review" and catalog.get("payments_enabled"):
             draft["state"] = "payer"
             done(
-                "请输入将用于支付 TRX 的个人钱包地址（可与资源接收地址不同）。\n"
-                "提交地址后将直接生成付款单，显示含识别尾差的准确应付金额。\n此步骤不证明钱包所有权。不支持交易所提现或代付；生成付款单前请勿转账。"
+                "➖︎➖︎➖︎➖︎➖︎"+"<b>💳 请输入付款钱包地址</b>"+"➖︎➖︎➖︎➖︎➖︎\n"
+                "请输入将用于支付 TRX 的个人钱包地址（可与资源接收地址不同）\n"
+                "➖︎➖︎➖︎➖︎➖︎"+"<b>⚠️ 注意事项</b>"+"➖︎➖︎➖︎➖︎➖︎\n"
+                "此步骤不证明钱包所有权\n"
+                "不支持交易所提现或代付\n"
+                "提交地址后将直接生成付款单,生成付款单前请勿转账"
+
             )
         elif draft.get("state") == "payer" and not command.startswith("/"):
             draft["payer_address"] = address(text)
