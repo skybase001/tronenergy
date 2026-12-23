@@ -27,7 +27,7 @@ def amount(value):
 
 def fetch_prices(network):
     def empty_tier():
-        return {"energy_unit_trx": None, "bandwidth_unit_trx": None, "totals": {65000: None, 131000: None}}
+        return {"energy_unit_trx": None, "bandwidth_unit_trx": None, "totals": {65000: None, 131000: None}, "bandwidth_totals": {}}
 
     result = {
         "source": "tenergy",
@@ -59,30 +59,37 @@ def fetch_prices(network):
                         raise ValueError("invalid unit price")
                     prices[resource + "_unit_trx"] = format(sun / 1_000_000, "f")
                     if resource == "energy":
-                        jobs.extend(
-                            (tier, units)
-                            for units in (65000, 131000)
-                            if row["min_amount"] <= units <= row["max_amount"]
-                        )
+                        quantities = (65000, 131000)
+                    elif "min_amount" in row and "max_amount" in row:
+                        quantities = sorted({row["min_amount"], *(
+                            step["min_amount"] for step in row.get("price_steps", [])
+                        )})
+                    else:
+                        continue
+                    jobs.extend(
+                        (tier, resource, units) for units in quantities
+                        if row["min_amount"] <= units <= row["max_amount"] and units > 0
+                    )
 
             def estimate(job):
-                tier, units = job
+                tier, resource, units = job
                 try:
                     response = client.get(
-                        "/estimate", params={"resource": "energy", "amount": units, "tier": tier}
+                        "/estimate", params={"resource": resource, "amount": units, "tier": tier}
                     )
                     response.raise_for_status()
                     data = response.json()
-                    if data["resource"] != "energy" or data["tier"] != tier or data["amount"] != units:
+                    if data["resource"] != resource or data["tier"] != tier or data["amount"] != units:
                         raise ValueError("estimate mismatch")
                     timestamp(data["as_of"])
-                    return tier, units, amount(data["total_amount_sun"])
+                    return tier, resource, units, amount(data["total_amount_sun"])
                 except (httpx.HTTPError, ValueError, KeyError, TypeError):
-                    return tier, units, None
+                    return tier, resource, units, None
 
             with ThreadPoolExecutor(max_workers=4) as executor:
-                for tier, units, total in executor.map(estimate, jobs):
-                    tiers[tier]["totals"][units] = total
+                for tier, resource, units, total in executor.map(estimate, jobs):
+                    key = "totals" if resource == "energy" else "bandwidth_totals"
+                    tiers[tier][key][units] = total or None
             if timestamp(table["valid_until"]) <= datetime.now(timezone.utc):
                 raise ValueError("price window expired")
             result.update(observed_at=table["as_of"], tiers=tiers)

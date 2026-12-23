@@ -41,7 +41,7 @@ def upstream(monkeypatch):
         return httpx.Response(
             200,
             json={
-                "resource": "energy",
+                "resource": request.url.params["resource"],
                 "tier": request.url.params["tier"],
                 "amount": units,
                 "total_amount_sun": units * 25 + 12345,
@@ -61,6 +61,19 @@ def test_fractional_sun_bandwidth_price(upstream):
         {"resource": "bandwidth", "tier": "1h", "available": True, "price_sun_per_unit": 16.67}
     )
     assert tenergy.fetch_prices("nile")["bandwidth_unit_trx"] == "0.00001667"
+
+
+def test_bandwidth_estimates_use_distinct_price_step_quantities(upstream):
+    table, calls, failures = upstream
+    table["items"].append({
+        "resource": "bandwidth", "tier": "1d", "available": True,
+        "price_sun_per_unit": 400, "min_amount": 1000, "max_amount": 10000,
+        "price_steps": [{"min_amount": n} for n in (1000, 5000, 5000, 12000)],
+    })
+    failures.add(5000)
+    tier = tenergy.fetch_prices("nile")["tiers"]["1d"]
+    assert tier["bandwidth_totals"] == {1000: 37345, 5000: None}
+    assert len([r for r in calls if r.url.params.get("resource") == "bandwidth"]) == 2
 
 
 def test_exact_package_totals_include_fees(upstream):

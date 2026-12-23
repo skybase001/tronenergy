@@ -1,0 +1,119 @@
+TRC-3009: Transfer With Authorization on TRON
+6 min read
+
+TRC-3009 introduces a direct gasless token transfer primitive: a token holder authorizes a transfer with an off-chain signature, and any third party can submit it on-chain and pay the network fees.
+Introduction
+On TRON every transaction consumes bandwidth or energy, and covering those costs requires TRX. A wallet holding only stablecoins therefore cannot move them until the user acquires a second asset first.
+
+For payment flows this is an awkward requirement. A merchant application, a remittance product or an agent paying for a service has to onboard users into TRX before the asset they actually came for becomes usable.
+
+TRC-3009 is one way around this. The token holder signs an off-chain TIP-712 compliant message authorizing one specific transfer, and a third party such as a relayer or a gasless payment processor submits it on-chain and pays the network fee. That third party can charge for the service in the stablecoin itself, so the user never has to touch TRX.
+
+The sections below cover what TRC-3009 does, how it compares against the other gasless primitives available on TRON, and how to deploy a TRC-3009 token and run a signed transfer end to end on the Nile testnet.
+What TRC-3009 is
+TRC-3009 extends a TRC-20 contract by letting a token holder authorize a transfer off-chain. It mirrors ERC-3009, so an existing Ethereum implementation ports across with almost no changes.
+
+Because it is an extension, the authorization logic lives inside the token contract itself. A token only benefits from TRC-3009 if its issuer inherits it, and it cannot be added to an already deployed TRC-20 from the outside.
+
+The standard exposes three functions:
+
+image (image)
+
+All three are signature-based, so a relayer can submit a cancellation just as it submits a transfer.
+
+Authorizations carry validAfter and validBefore time bounds, so a signature expires on its own. They also use random 32-byte nonces rather than sequential ones, which means they can be created and redeemed out of order or in parallel.
+
+The one TRON-specific difference
+
+TRC-3009 mirrors ERC-3009 with no differences other than the underlying TIP-712 chainId, which TRON masks:
+- TRON: block.chainId & 0xffffffff
+- EVM chains: block.chainId
+If this is not handled, signatures will verify locally but fail on-chain, because the signer and the contract end up computing different domain separators.
+How it compares to TRON’s other gasless primitives
+TRC-3009 is not the only way to let someone else pay the fee. Permit (TIP-2612), Permit2, TRC-2771 and resource delegation all exist, and each trades scope for flexibility. Resource delegation is the odd one out: it removes the fee rather than moving authority, so the user still signs and broadcasts the transaction themselves.
+
+image (image)
+
+The main benefit of TRC-3009 is its narrowed down scope. A signature authorizes one transfer, an amount, to one recipient, and nothing else: there is no standing allowance left behind, no forwarder to trust and no second contract in the trust path.
+
+The random nonce matters for throughput. Sequential nonces force a payment processor to serialize a user’s authorizations, whereas random 32-byte nonces can be signed and redeemed in any order, which suits high throughput payment flows without coordination.
+
+The trade-off is that TRC-3009 is opt-in at the token level. Permit2 works with tokens that are already deployed, whereas TRC-3009 requires the token contract itself to inherit the extension.
+How an authorization flows
+image (image)
+
+TRC-3009 authorization flow.
+
+Only the last two steps touch the chain. The signature itself costs nothing to produce, and the account that broadcasts the transaction is the account that pays for it, which is why the signer can hold nothing but tokens.
+Deploying and exercising a TRC-3009 token
+The reference implementation ships basic demo token (contracts/TRC3009Token.sol) which imports OpenZeppelin’s draft-trc3009 extension, a test suite and a signature generator.
+
+Step 1 — Install and configure
+
+Clone the repo and run npm install, then open contracts/TRC3009Token.sol and set the token name and symbol you want. Everything downstream, the test suite, the deployment, the signature, refers to this contract.
+
+Step 2 — Compile
+
+Run tronbox compile. A mismatched Solidity version or a missing dependency normally shows up here rather than at deploy time, so it is worth getting a clean compile before going further.
+
+Step 3 — Test locally
+
+The test suite runs against the TronBox runtime environment, a local TRON node in a container. Pull and start it, then run the tests:
+1. docker pull tronbox/tre  (make sure Docker is actually running first).
+2. docker run -it -p 9090:9090 --rm --name tron tronbox/tre
+3. tronbox test (deploys a test token to the development network and runs the basic cases)
+Running against the local container is free and fast, so it is worth getting a clean run there before moving to Nile.
+
+image (image)
+
+Test Suite output.
+
+Step 4 — Test on Nile
+1. Fund a Nile account from the faucet, then copy sample-env to .env and put the key in PRIVATE_KEY_NILE.
+2. tronbox test --network nile ( runs the same cases against the public testnet, using the account in your .env.)
+Step 5 (Optional) — Manual exercising
+
+While the tronbox test exercises TRC-3009 functions automatically, some might prefer a manual procedure. Executing utils/trc3009_signature_script.js script builds the TIP-712 message and signs it off-chain, so nothing is broadcast and no fee is paid at this point.
+
+Edit the script for your deployed contract address, network, recipient and amount, then run node utils/trc3009_signature_script.js. The output looks like this:
+
+image (image)
+
+Signature generation script output.
+
+Those nine fields are the whole authorization: v, r and s are the signature, and everything above them is what was signed.
+
+Submit the transaction
+
+Call transferWithAuthorization on the 3009  token with those parameters, either from the contract page in Tronscan or from the TronBox console. Whichever account submits the transaction pays the fee, which in production would be a relayer, x402 facilitator, etc.
+
+image (image)
+
+Check the transfer landed by reading the recipient’s balance, and confirm the fee was charged to the submitter rather than the signer.
+Troubleshooting and best practices
+Common mistakes
+
+The transfer reverts on timing. validAfter and validBefore are absolute Unix timestamps, not durations. A window that is already closed, or one that opens in the future, fails the same way.
+
+The nonce is already used. Nonces are single-use and random. Reusing one from an earlier run, or re-submitting an authorization that already landed, reverts.
+
+Best practices
+- Prefer receiveWithAuthorization when the recipient is a contract you control. It requires to == msg.sender, which closes the front-running window on the relayed call. transferWithAuthorization is open to anyone holding the signature.
+- Treat a signature as a bearer instrument. Until it expires or is cancelled, whoever holds it can redeem it. Keep validBefore tight — minutes, not days.
+- Use cancelAuthorization as a real escape hatch. If a signature leaks before redemption, burning the nonce is the only defence.
+- Never mix testnet and mainnet keys. The repo’s .env is plain text. For desktop or agentic flows, prefer an agent wallet such as agent-wallet over a plaintext key.
+- Audit before production. The reference implementation is not production-ready. Treat it as a starting point and test and audit accordingly.
+Key takeaways
+- TRC-3009 lets a token holder authorize one exact transfer with an off-chain TIP-712 signature that a third party can submit and pay for.
+- It is a TRC-20 extension: the token must inherit it, so existing tokens do not get it for free.
+- Random 32-byte nonces and validAfter/validBefore bounds allow parallel, self-expiring authorizations — useful for high-throughput payment flows.
+- receiveWithAuthorization binds the payee and blocks front-running; cancelAuthorization revokes a signature that has not been redeemed.
+- Narrow scope is the security benefit: no standing allowance, no forwarder, no second contract or energy provider in the trust path.
+Conclusion
+TRC-3009 handles fee abstraction at the token layer, with no extra infrastructure in the trust path and a signature that authorizes exactly one transfer and nothing more.
+
+For developers the path is short: inherit the extension, deploy, sign off-chain and relay. For token issuers, enabling TRC-3009 gives every integrator a native gasless experience without asking them to build and operate a forwarder of their own.
+
+Next steps
+- Move the signing flow into a dApp, so users sign in a wallet rather than a script.
+- If you issue a TRC-20 on TRON, evaluate inheriting TRC-3009.

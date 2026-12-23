@@ -12,6 +12,7 @@ def test_packages_filter_unavailable_and_unsupported(monkeypatch):
         lambda *a: {
             "tiers": {
                 tier: {
+                    "bandwidth_quotes": [{"units": 1000, "rental_sun": 400000}],
                     "energy_quotes": [
                         {"units": 65000, "rental_sun": 10},
                         {"units": 131000, "rental_sun": total},
@@ -26,7 +27,9 @@ def test_packages_filter_unavailable_and_unsupported(monkeypatch):
         ("131K / 15m", "package:131000:900"),
         ("65K / 1h", "package:65000:3600"),
     ]
-    assert handlers.rental_packages("tenant", "BANDWIDTH", [3600]) == handlers.PACKAGES
+    assert handlers.rental_packages("tenant", "BANDWIDTH", [3600]) == [
+        ("1,000 / 1h · 0.4 TRX", "package:1000:3600")
+    ]
     assert handlers.rental_packages("tenant", "ENERGY", []) == []
 
 

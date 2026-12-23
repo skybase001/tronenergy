@@ -385,6 +385,10 @@ def pricing(user=Depends(identity)):
         return {
             "energy_unit_trx": prices.get("energy_unit_trx"),
             "bandwidth_unit_trx": prices.get("bandwidth_unit_trx"),
+            "bandwidth_quotes": [
+                {"units": units, "rental_sun": total}
+                for units, total in prices.get("bandwidth_totals", {}).items()
+            ],
             "energy_quotes": [
                 {
                     "units": units,

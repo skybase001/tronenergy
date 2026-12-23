@@ -16,12 +16,9 @@ MENU = [
     [("📋 我的订单", "orders:0"), ("🔎 查询资源", "resources")],
     [("🧮 费用估算", "estimate"), ("💬 帮助 / 客服", "help")],
 ]
-PACKAGES = [("65K / 1小时", "package:65000"), ("131K / 1小时", "package:131000")]
 
 
 def rental_packages(tenant, resource, durations):
-    if resource != "ENERGY":
-        return PACKAGES if 3600 in durations else []
     prices = api(tenant, "GET", "/v1/pricing")
     buttons = []
     for tier, data in prices.get("tiers", {}).items():
@@ -31,10 +28,14 @@ def rental_packages(tenant, resource, durations):
         seconds = int(tier[:-1]) * scale
         if seconds not in durations:
             continue
-        for quote in data["energy_quotes"]:
+        for quote in data.get(resource.lower() + "_quotes", []):
             units = quote["units"]
-            if units in (65000, 131000) and quote["rental_sun"] is not None:
-                buttons.append((f"{units // 1000}K / {tier}", f"package:{units}:{seconds}"))
+            if quote["rental_sun"] is not None:
+                if resource == "BANDWIDTH":
+                    label = f"{units:,} / {tier} · {trx(quote['rental_sun'])} TRX"
+                else:
+                    label = f"{units // 1000}K / {tier}"
+                buttons.append((label, f"package:{units}:{seconds}"))
     return buttons
 
 
@@ -187,6 +188,12 @@ def menu_prices(tenant):
                      trx(q["rental_sun"]) if q["rental_sun"] is not None else "暂不可用")
                     for tier, data in (prices.get("tiers") or {"1h": prices}).items()
                     for q in data["energy_quotes"]
+                ],
+                *[
+                    (f"{q['units']:,} Bandwidth / {tier}", trx(q["rental_sun"]))
+                    for tier, data in prices.get("tiers", {}).items()
+                    for q in data.get("bandwidth_quotes", [])
+                    if q["rental_sun"] is not None
                 ],
             ]
         ),
@@ -402,7 +409,7 @@ def handle(update):
             parts = command.split(":")
             units = int(parts[1])
             duration = int(parts[2]) if len(parts) == 3 else 3600
-            selected = f"package:{units}:{duration}" if draft["resource_type"] == "ENERGY" else command
+            selected = f"package:{units}:{duration}"
             if selected not in {value for _, value in packages()}:
                 show_packages()
                 return
