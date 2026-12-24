@@ -65,3 +65,155 @@
 ## 7. 首轮执行与讨论重点
 
 首轮优先执行 **400 单同步提交、同用户同地址两单先后到期、广播成功但响应丢失**。讨论时优先确认拟上线支付模式与入口流量占比、提交响应目标、持续订单速率，以及付款确认后可接受的到账与通知时限。
+
+## 8. 从零开始的执行清单
+
+按下列顺序推进。每个复选框代表一项待办，达到对应完成条件后再勾选。
+
+### 第一阶段：确定要测什么
+
+- [ ] **确定验收口径。** 填写拟上线的入口、支付模式、套餐、租期、容量限额和预期持续流量。逐项确认第 1、4、6 节的建议指标，补齐付款确认至能量可用、能量可用至通知的时限。
+- [x] **建立操作与用例对照表。** 见第 9 节。 从实际路由、Telegram 命令和按钮回调、管理员操作、后台任务和状态转换逐项登记。每行填写操作、前置状态、用例编号、步骤、断言、验证数据来源和执行结果。将现有测试映射到表中，列出缺少的成功、失败、重试和并发用例。
+
+### 第二阶段：搭环境，跑通第一笔订单
+
+- [x] **搭建独立测试环境。** 固定代码版本，初始化 PostgreSQL 并执行迁移，启动第 2 节所列服务。配置测试身份、资源池和可控 RPC，准备测试 Bot 与测试网账号。记录启动、重置和重跑命令，验证服务可访问、worker 可领取任务。
+- [x] **准备可重复生成的数据。** 编写初始化脚本生成批次号、200 个身份、每人两个独立幂等键、有效报价和付款样本。准备同地址、不同地址、充足库存和最后一份库存四种数据组合。每轮能单独清理或重建，旧批次不会影响新结果。
+- [x] **接通观测。** 校准负载机与服务时钟，记录客户端发出与收到响应的时间，并采集 API 延迟、数据库连接和锁等待、任务积压、扫描高度、CPU、内存及磁盘 I/O。任选一单，能从请求追踪到订单、付款、委托、回收和通知。
+- [x] **完成单笔冒烟测试。** 先运行仓库现有单元与集成测试并记录失败或跳过项，再从拟上线入口完整走一单。逐步核对付款金额、委托份额、回收份额与最终状态，保存一份可供后续脚本比对的明细。
+
+### 第三阶段：把检查变成脚本
+
+- [ ] **补齐功能与恢复用例。** 按对照表扩展 pytest，覆盖第 3 节各操作组。优先补同用户同地址两单先后到期，以及广播已接受但响应丢失。前者在首单回收后核对剩余份额，后者核对恢复后只有一次实际委托。
+- [x] **编写批次对账脚本。** 使用方法见第 10 节。 以预先生成的购买清单为基准，关联订单、付款、委托和回收记录；输出缺单、多单、重复认领、金额或份额差异及对应订单号。用一份故意缺单的测试数据验证脚本会报告失败。通知可见性用测试客户端抽验，线下退款到账用可查询流水核验。
+- [ ] **编写 k6 负载脚本。** 让每个身份并行提交两单，支持统一放行、原键重试、阶梯流量和持续下单。先用两个用户演练，确认首次请求和重试分别计数，能导出实际发送时间、未发出数、订单号、错误和延迟分位数。
+- [ ] **准备故障注入与恢复步骤。** 为第 5 节每种故障写明注入位置、触发时刻、持续时间、恢复命令及断言。用小流量演练一次，确认能重现故障、恢复组件并核对受影响订单。
+
+### 第四阶段：执行、定位、验收
+
+- [ ] **执行阶梯和首期突发测试。** 先跑第 4 节阶梯负载，再用三个独立批次各跑一次 400 单。逐轮核验发送窗口、每人两单、受理数和响应指标，并持续跟踪至回收对账。未形成规定负载的轮次单列并重跑。
+- [ ] **执行网络、数据库和持续负载测试。** 分别运行集中付款与到期、网络退化、依赖或数据库中断、同池热点、历史数据和持续流量场景。记录故障前、故障中、恢复后的时延、锁等待、积压量与清空时间，并在容量边界测试中定位首个瓶颈。
+- [ ] **用测试网走少量真实订单。** 核对真实广播、链上确认、接收地址份额变化、到期回收和通知。分别保存交易标识与各段耗时，单列模拟环境和测试网结果。
+- [ ] **出具报告并复测。** 按第 6 节逐项给出通过、失败或未验证，附操作覆盖表、各批次对账明细、性能曲线和环境配置。每个失败项登记复现步骤及影响，修复后重跑对应场景；配置或代码变更影响首期容量时，重新执行三轮突发验收。
+
+## 9. 操作与用例对照表
+
+本表按当前代码静态盘点。编号用于后续脚本、缺陷和报告关联。所有行的执行结果均为**未运行**。“现有依据”列给出可在 tests/ 下搜索的 pytest 函数名（省略 test_ 前缀）；它说明已有相关断言，具体补测范围见末列。“待建”表示本轮未定位到该操作的直接断言。每个写操作适用时再测无权限、同键重放、同键不同参数和非法前置状态。
+
+### 9.1 对外 API 与管理员操作
+
+以下路径以 /v1 为前缀，健康检查除外。
+
+| 编号 | 操作与前置条件 | 执行与预期结果 | 现有依据 | 待补或验证方式 |
+| --- | --- | --- | --- | --- |
+| API-01 | 网关鉴权、限流、转发 | 使用有效、缺失、未知及普通用户密钥分别访问；校验身份、权限与限流恢复 | public_api_rejects_missing_credentials、customer_cannot_access_admin | 使用真实限流存储跨请求验证阈值与恢复 |
+| API-02 | GET /catalog | 分别启停支付，核对网络、资源、币种、租期与开关 | 待建 | 对照部署配置检查响应 |
+| API-03 | GET /pricing | 注入多档行情、缺档与链价失败，检查各档租价及可用字段 | pricing_returns_all_tiers、rpc_failure_keeps_rental_prices | 经网关验证响应 |
+| API-04 | GET /accounts/{address}/resources | 查询已激活、未激活及非法地址，核对资源值与错误 | 待建 | RPC 固定响应与 HTTP 结果比对 |
+| API-05 | POST /estimates/transfers | 分别估算 TRX、代币、未激活收款方，覆盖模拟失败 | contract_simulation_and_fallback、unactivated_trx_recipient_has_activation_fee | 补 HTTP 参数校验与端到端单位核对 |
+| API-06 | POST /quotes | 按套餐、租期报价，核对持久化金额、有效期及超限拒绝 | quote_persists_live_total_and_caps_expiry | 补并发同键及错误不留报价 |
+| API-07 | POST /orders | 有效、过期、他人报价分别下单；重复提交与同人第二单并发 | http_quote_order_approval_and_tenant_isolation、idempotent_payment_creation | 对照订单、预留、支付意图，追加 400 单场景 |
+| API-08 | GET /orders/{oid} | 本人查详情；他人及不存在订单不可读 | payment_api_replay_and_tenant_isolation | 校验各状态可见字段 |
+| API-09 | GET /orders | 两租户各建多单，分页读取；空页、边界无串单 | 待建 | 用预置订单号集合核验 |
+| API-10 | POST /orders/{oid}/cancel | 取消待处理单、重放、取消已交付单；仅释放对应预留 | cancel_and_amount_never_reused | 补经网关取消与同时付款的竞态 |
+| ADM-01 | POST /admin/pools | 添加合格地址；非法、合约、重复地址分别校验 | http_quote_order_approval_and_tenant_isolation | 核对失败后的池数 |
+| ADM-02 | GET /admin/pools | 创建多个池后列出，检查地址和暂停状态 | 待建 | 与数据库快照比对 |
+| ADM-03 | POST /admin/pools/{pid}/pause、resume | 依次暂停、恢复；核对分配资格、版本与审计 | 待建 | 各动作分别重放，再测未知池和未知动作 |
+| ADM-04 | GET /admin/orders/{oid} | 管理员查不同租户订单、不存在订单，普通用户访问被拒 | 待建 | 核对响应归属和错误 |
+| ADM-05 | POST /admin/orders/{oid}/approve | 待审批单携凭据批准；容量只分配一次 | http_quote_order_approval_and_tenant_isolation、concurrent_last_capacity | 经 HTTP 验证重复审批及凭据记录 |
+| ADM-06 | POST /admin/orders/{oid}/retry | 准备阻塞任务与正常任务，仅前者重新排队 | 待建 | 核对任务、已有交易标识及审计 |
+| ADM-07 | POST /admin/orders/{oid}/refund | 待人工退款单登记凭据，重复提交只登记一次 | 待建 | 核对退款字段及审计；资金到账另对流水 |
+| ADM-08 | GET /admin/audit | 按目标查审批等记录，核对动作与目标 | http_quote_order_approval_and_tenant_isolation | 补筛选边界及空结果 |
+| ADM-09 | GET /admin/metrics | 预置已知数量和状态的任务、订单后查询 | 待建 | 将响应各项与独立 SQL 结果对比 |
+| ADM-10 | GET /admin/payments/review | 注入待复核转账与支付，验证列表、数量限制及扫描游标 | paid_capacity_loss_requires_manual_review | 补管理员 HTTP 列表与普通用户拒绝 |
+
+### 9.2 Telegram 用户与运营操作
+
+| 编号 | 操作与前置条件 | 执行与预期结果 | 现有依据 | 待补或验证方式 |
+| --- | --- | --- | --- | --- |
+| TG-01 | webhook 接收、回调确认 | 输入有效、重复、乱序更新及错误凭据；核对入队次数 | webhook_auth_dedup_and_out_of_order | 记录回调确认请求与失败行为 |
+| TG-02 | /start、带邀请启动、自动注册、撤销身份 | 新用户、过期邀请及被撤销用户分别进入，核对身份权限 | start_registers_without_invitation、invites_identity_and_expiry、auto_registration_identity_and_revocation | 补撤销后旧按钮访问 |
+| TG-03 | /help、首页、/cancel 退出向导 | 从流程中返回，检查首页价格、草稿和已有订单 | home_menu_displays_rental_and_burn_prices、old_navigation_preserves_current_wizard | 区分退出草稿和取消已创建订单 |
+| TG-04 | /rent、resource、package、输入接收地址 | 选资源、套餐、租期，输入合法或无效地址，核对报价 | rental_wizard_duplicate_click_and_callback_isolation、selected_duration_reaches_quote | 补旧套餐与无可用套餐场景 |
+| TG-05 | edit_address、requote | 审阅页修改地址、重新报价，提交时使用最新草稿 | 待建 | 对照最新报价号、地址和最终订单 |
+| TG-06 | submit、输入付款地址、pay_submit | 分别在人工及自动收款模式提交，双击和崩溃重放只生成一单 | rental_wizard_duplicate_click_and_callback_isolation、crash_after_order_success_recovers_expired_callback | 核对两种模式的确认信息 |
+| TG-07 | /resources | 输入地址，核对账户激活状态、Energy、Bandwidth | 待建 | 固定 API 数据，比较最终消息 |
+| TG-08 | /estimate、token、发送方、接收方、金额 | 两种资产走完估算；非法金额、上游失败后可继续导航 | estimate_failure_releases_queued_cancel、invalid_amount | 补完整对话及费用显示 |
+| TG-09 | /orders、orders 翻页、order 详情、again 再租 | 多于一页时前后翻页，打开详情，再租生成独立草稿 | 待建 | 验证空页、边界、跨用户按钮和新单号 |
+| TG-10 | cancel_order、confirm_cancel | 打开确认再取消；确认前订单状态改变时不得错误取消 | 待建 | 检查消息、订单与容量 |
+| TG-11 | 回调版本、会话恢复、未知写结果 | 旧导航、过期流程按钮、重启恢复，核对旧写操作沿用原键 | old_workflow_buttons_stay_strict、unknown_write_reuses_original_key | 补会话到期与新单并发 |
+| TG-12 | 后台处理更新、跟踪状态、发送通知 | 模拟重复状态、429、用户屏蔽；核对重试、去重与订单状态 | tracking_ignores_version_only_changes、notifications_429_and_blocking_do_not_change_orders | 测试账号抽验用户可见消息 |
+| OPS-01 | CLI invite、revoke | 发邀请、绑定、撤销；核对绑定和后续权限 | invites_identity_and_expiry | 从 CLI 入口验证各命令 |
+| OPS-02 | CLI register-webhook、delete-webhook、poll | 注册、删除及轮询分别调用测试 Bot 接口，核对更新入队 | 待建 | 使用可控 Bot API 记录请求与结果 |
+| OPS-03 | CLI status、cleanup | 预置有效及到期数据，查状态、清理、再查状态 | 待建 | 比较清理前后记录及命令输出 |
+
+### 9.3 内部服务、订单状态与后台任务
+
+| 编号 | 操作与前置条件 | 执行与预期结果 | 现有依据 | 待补或验证方式 |
+| --- | --- | --- | --- | --- |
+| INT-01 | 服务存活、就绪、内部鉴权 | 分别请求 /health/live、/health/ready；受保护路由测试无效与有效服务令牌 | internal_api_requires_service_token | 对每个部署服务核对健康探针约定 |
+| INT-02 | chain 内部 accounts、estimate、resource-prices、quote、capacity | 固定链账户、费率、池容量，逐个核对返回值、资源单位与依赖失败 | chain_prices_verify_network_and_validate_parameters、stake_rounding_is_integer_and_enforces_minimum | 给五个内部入口分别补 HTTP 断言 |
+| PAY-01 | 创建支付、预留容量、取消、到期 | 并发争抢最后容量与待付额度，取消或到期后检查释放 | capacity_and_pending_limits_are_atomic、concurrent_orders_cannot_overreserve、cancel_and_amount_never_reused | 对照订单、支付意图和容量 |
+| PAY-02 | 扫块、提取转账、提交游标 | 乱序取块、父块不符、RPC 或数据库失败后恢复，不跳块 | parallel_fetch_commits_in_order_and_respects_batch_limit、batch_failure_commits_prefix_and_resumes_without_skipping | 重启真实进程并对比已提交区块前缀 |
+| PAY-03 | 匹配支付、异常款复核、迟到款 | 正确款认领一次，错误款不入账，按扫描时间判定到期 | mismatch_never_credits、expiry_uses_scanned_time_and_late_payment_is_reviewed | 核对转账、支付、复核记录 |
+| PAY-04 | 已付款履约与失败轮转 | 成功款触发一次履约；容量丢失转复核，失败单不阻塞其他单 | payment_holds_and_fulfills_once、failed_fulfillment_rotates_to_other_orders | 集中付款后验证积压清空 |
+| JOB-01 | 租赁 worker 领取、续处理、过期领取权 | 预留后领取任务，旧 worker 延迟返回，新 worker 恢复处理 | lifecycle_and_stale_claim、waiting_for_pair_does_not_exhaust_retries | 检查任务所有者、尝试次数及最终订单 |
+| JOB-02 | signer 内部 sign；chain 内部 execute 委托与回收 | 已授权操作签名、广播；超时恢复沿用已保存交易，过期交易不可静默重建 | signer_signs_only_persisted_authorized_operation、broadcast_timeout_reuses_persisted_signature、expired_transaction_is_not_rebuilt | 添加少量测试网真实广播记录 |
+| JOB-03 | observer 轮询 pending、observe；rental 内部 result 回写 | 延迟确认、重复回写、执行失败，结果以持久化观察为准 | repeated_reconciliation_is_idempotent、failed_or_legacy_operation_does_not_corrupt_position | 通过真实服务调用验证轮询至回写 |
+| JOB-04 | 到期调度、同地址独立回收、余额不确定时阻塞 | 两单错峰到期，首单回收后核对剩余份额；未知余额时检查后单 | multiple_orders_partial_reclaim_and_independent_expiry、unknown_balance_and_reconciliation_block_following_order | 增加批量集中到期与新单并发 |
+
+### 9.4 跨操作验收
+
+| 编号 | 场景与前置条件 | 执行与预期结果 | 现有依据 | 待补或验证方式 |
+| --- | --- | --- | --- | --- |
+| E2E-01 | 200 个身份、每人两笔有效购买 | 按第 1 节同步发出 400 单并重试；每轮逐单对账至回收 | 待建 | k6 发送记录、数据库明细、链记录；三轮独立判定 |
+| E2E-02 | 阶梯、持续、历史库与热点负载 | 按第 4、5 节记录各层延迟、锁等待、连接和积压 | 待建 | 比较相同负载下各组指标 |
+| E2E-03 | 网络、数据库及进程中断 | 从已知状态注入故障，恢复后核对原交易、订单与扫描游标 | 待建 | 记录恢复用时与遗留异常 |
+| E2E-04 | 测试网真实订单 | 核对付款、委托、接收地址份额变化、回收、通知 | 待建 | 保存交易标识、各阶段时间及用户端抽验记录 |
+
+执行时对每个编号登记批次、代码版本、脚本或 pytest 节点、通过／失败／跳过、证据位置及缺陷号。包含多个动作的行按动作分别登记结果；测试模式不适用时注明配置原因。
+
+## 10. 批次对账脚本使用方法
+
+在仓库根目录使用 [reconcile_batch.py](../scripts/reconcile_batch.py)。先为每笔计划购买取得独立报价，**首次提交订单之前**将该报价写入 CSV；超时重试沿用原行。每行代表一次真实购买，批次按报价集合划分，请勿跨批次复用报价。单次 200 人各两单的实验应事先准备 400 行，并由负载脚本记录实际发出时间。
+
+```csv
+tenant_id,idempotency_key,quote_id,receiver,payment_mode,payer_address
+tenant-001,run01-u001-a,quote-A,接收地址A,auto,付款地址A
+tenant-001,run01-u001-b,quote-B,接收地址A,auto,付款地址A
+```
+
+替换示例中的租户、报价和地址为本轮真实值。tenant_id 使用订单所属租户标识，idempotency_key 使用 POST /v1/orders 的请求头值。人工结算填 manual，最后一列可留空。可先用两笔小批次验证，再运行完整批次。
+
+1. 进入仓库，使用安装了项目依赖的 Python。通过环境变量 TE_DATABASE_URL 指定测试数据库，连接账号需能读取业务表。脚本显式使用只读、一致性快照。
+2. 等待本批租期结束且回收确认，在同一 shell 执行以下命令。输出包含地址和交易标识，应保存在测试报告目录。
+
+```bash
+.venv/bin/python scripts/reconcile_batch.py batch.csv > batch-report.json
+result=$?
+echo "$result"
+```
+
+3. 退出码 0 表示所有清单行对平，1 表示存在业务差异，2 表示输入或数据库错误，详情见标准错误。JSON 顶层列出预期、实际订单数及异常行数；rows 中保留每行请求键、应答订单号、订单数据及 errors。可用以下命令筛选异常。
+
+```bash
+jq '.rows[] | select(.errors | length > 0) | {tenant_id,idempotency_key,quote_id,response_order_id,errors}' batch-report.json
+```
+
+脚本按清单中的报价查找所有订单，并交叉核对下单幂等记录、已释放的预留、付款认领或人工结算凭据、已确认的委托与回收交易及各自的 SUN 份额。同报价下的额外订单会报差异。未使用本批报价或请求键的其他订单不属于本次对账范围。尚未完成、已取消、已过期或待复核的订单都会列为差异。本工具核对数据库保存的链观察结果；测试网独立查证、人工款项到账和通知可见性按第 9 节另外验收。
+
+## 11. k6 同步下单
+
+[order_burst.js](../scripts/order_burst.js) 读取第 10 节的 CSV。每个用户必须恰有两行，每行用独立、尚未提交过的有效报价。每笔请求占一个虚拟用户，两笔请求使用同一租户的凭据并行提交。首次先准备两个租户、四个新报价；已完成的订单及其幂等键只适合测重放。
+
+另外准备本地 tenant-keys.json，格式为 `{"tenant-001":"该租户测试 API Key","tenant-002":"另一租户测试 API Key"}`。密钥文件仅供负载机读取。使用 k6 1.2.3，在仓库根目录执行：
+
+```bash
+BASE_URL=http://127.0.0.1:8000 USERS=2 \
+MANIFEST="$PWD/batch.csv" TENANT_KEYS="$PWD/tenant-keys.json" \
+k6 run --console-output order-burst.log scripts/order_burst.js
+```
+
+正式试验使用 USERS=200、200 组独立客户凭据与 400 行新报价，每轮单独保存 CSV 和日志。所有请求在统一放行时刻发起；阈值检查请求数、带订单号的 HTTP 202 数、放行到客户端调用的最大延迟 ≤ 1 秒，以及响应 P95 ≤ 1 秒、P99 ≤ 2 秒。精确的服务端到达时间可从网关日志核对。order-burst.log 按请求记录租户、幂等键、HTTP 状态、业务错误码和订单号。按键比对 CSV，可定位缺失请求或响应。
+
+自动收款模式下，同租户或同付款地址最多有一笔 WAITING 支付的现行约束会影响第二笔订单的受理。保留拒单错误和原始负载，单独记录业务限制。跑完入口场景后，按实际支付模式继续付款或审批，等待委托及回收，再用同一 CSV 执行第 10 节对账。本脚本仅触发订单提交。
