@@ -1,0 +1,255 @@
+"""Serial Nile TRX rentals. See docs/serial-rental.md."""
+
+import argparse
+import csv
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+from tronpy import Tron
+from tronpy.keys import PrivateKey, is_base58check_address
+from tronpy.providers import HTTPProvider
+
+FIELDS = "tenant_id idempotency_key quote_id receiver payment_mode payer_address".split()
+
+
+def require(ok, msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+
+def save(path, data):
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(path)
+    if os.name == "posix":
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def request(client, key, route, token=None, body=None):
+    headers = {"X-API-Key": key}
+    if token:
+        headers["Idempotency-Key"] = token
+    for delay in (2, 5, 15, 0):
+        try:
+            r = client.request("POST" if token else "GET", route, headers=headers, json=body)
+        except httpx.TransportError:
+            if not delay:
+                raise
+        else:
+            if not delay or r.status_code not in (429, 502, 503, 504):
+                break
+            if r.status_code == 429:
+                delay = 61
+        time.sleep(delay)
+    if not r.is_success:
+        try:
+            code = r.json().get("code") or r.json().get("error", {}).get("code")
+        except (ValueError, AttributeError):
+            code = None
+        raise RuntimeError(f"{route} HTTP {r.status_code} {code}")
+    return r.json()
+
+
+def issue(client, key, cfg, row, checkpoint):
+    token = row["idempotency_key"]
+    if "quote_id" not in row:
+        q = request(client, key, "quotes", token + "-q", cfg["quote"])
+        row.update(quote_id=q["quote_id"], price=q["price_sun"])
+        checkpoint()
+    if "order_id" not in row:
+        body = dict(quote_id=row["quote_id"], receiver_address=row["receiver"], payer_address=cfg["payer"])
+        row["order_id"] = request(client, key, "orders", token, body)["order_id"]
+        checkpoint()
+
+
+def pay(chain, wallet, cfg, row, order, spent, checkpoint):
+    p = order["payment"]
+    require(
+        order["status"] == "WAITING_PAYMENT" and p and p["status"] == "WAITING",
+        "Not payable. Check order and scanner before resuming",
+    )
+    require(
+        (order["id"], order["tenant_id"], order["quote_id"], order["receiver"])
+        == (row["order_id"], row["tenant_id"], row["quote_id"], row["receiver"]),
+        "Order mismatch",
+    )
+    require(
+        (p["order_id"], p["network"], p["asset"], p["payer_address"], p["receiver_address"])
+        == (row["order_id"], "nile", "TRX", cfg["payer"], cfg["collector"]),
+        "Payment destination mismatch",
+    )
+    amount = p["expected_amount_sun"]
+    require(
+        type(amount) is int and 0 < row["price"] == p["base_amount_sun"] < amount <= row["price"] + 9999,
+        "Invalid amount",
+    )
+    require(amount <= cfg["max_order_sun"] and spent + amount <= cfg["max_total_sun"], "Budget exceeded")
+    ref = chain.get_latest_solid_block_id()
+    tx = chain.trx.transfer(cfg["payer"], cfg["collector"], amount).build(offline=True, ref_block_id=ref)
+    require(
+        datetime.fromisoformat(p["expires_at"]).timestamp() > time.time() + 90, "Payment too close to expiry"
+    )
+    tx.sign(wallet)
+    # Never construct a second transfer after an ambiguous broadcast, even after a crash.
+    row.update(txid=tx.txid, payment_id=p["id"], amount=amount)
+    checkpoint()
+    print("Broadcasting", row["order_id"], tx.txid, amount, "SUN", flush=True)
+    result = chain.broadcast(tx)
+    require(result.get("result") is True and result["txid"] == tx.txid, "Verify broadcast manually")
+
+
+def matched(row, order):
+    p = order["payment"]
+    require(p["id"] == row["payment_id"] and p["expected_amount_sun"] == row["amount"], "Payment changed")
+    if p["status"] == "WAITING" and order["status"] == "WAITING_PAYMENT":
+        return False
+    require(
+        p["status"] in ("PAID", "FULFILLED")
+        and p["paid_txid"] == row["txid"]
+        and order["status"]
+        in ("WAITING_PAYMENT", "RESERVED", "DELEGATING", "ACTIVE", "RECLAIMING", "COMPLETED"),
+        f"Check payment {row['order_id']} {p['status']} {order['status']}",
+    )
+    return True
+
+
+def run(folder, state, keys, client, chain, wallet):
+    cfg, rows = state["config"], state["rows"]
+
+    def checkpoint():
+        save(folder / "state.json", state)
+
+    def fetch(r):
+        return request(client, keys[r["tenant_id"]], "orders/" + r["order_id"])
+
+    for i, row in enumerate(rows, 1):
+        if row.get("paid"):
+            continue
+        print(i, "/", len(rows), row["tenant_id"], flush=True)
+        issue(client, keys[row["tenant_id"]], cfg, row, checkpoint)
+        if "txid" not in row:
+            pay(chain, wallet, cfg, row, fetch(row), sum(r.get("amount", 0) for r in rows), checkpoint)
+        deadline = time.monotonic() + 900
+        while not matched(row, fetch(row)):
+            require(time.monotonic() < deadline, "Payment timeout. Inspect saved txid, do not resend")
+            time.sleep(5)
+        row["paid"] = True
+        checkpoint()
+        print("Matched", row["order_id"], flush=True)
+    with (folder / "batch.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    deadline = time.monotonic() + cfg["quote"]["duration_seconds"] + 3600
+    while True:
+        pending = 0
+        for row in rows:
+            if row.get("status") == "COMPLETED":
+                continue
+            order = fetch(row)
+            require(matched(row, order), "Payment no longer confirmed")
+            status = order["status"]
+            if row.get("status") != status:
+                print(row["order_id"], status, flush=True)
+                row["status"] = status
+            pending += status != "COMPLETED"
+        checkpoint()
+        if not pending:
+            break
+        require(time.monotonic() < deadline, f"{pending} incomplete. Check workers and resume")
+        time.sleep(30)
+    if os.getenv("TE_DATABASE_URL"):
+        with (folder / "report.json").open("w") as out:
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("reconcile_batch.py")),
+                    str(folder / "batch.csv"),
+                ],
+                stdout=out,
+                check=True,
+            )
+        print("Reconciliation passed")
+    else:
+        print("COMPLETED via API only. Set TE_DATABASE_URL and resume for reconciliation.")
+
+
+def main():
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--send-nile-trx", action="store_true")
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    cfg = json.loads(args.config.read_text())
+    keys = json.loads(Path(os.environ["TENANT_KEYS"]).read_text())
+    secret = Path(os.environ["PAYER_KEY_FILE"])
+    require(not secret.stat().st_mode & 0o077, "chmod 600 the payer key")
+    wallet = PrivateKey(bytes.fromhex(secret.read_text().strip()))
+    require(wallet.public_key.to_base58check_address() == cfg["payer"] != cfg["collector"], "Wrong wallet")
+    require(cfg["targets"] and is_base58check_address(cfg["collector"]), "Check targets and collector")
+    for tenant, receiver in cfg["targets"]:
+        require(keys[tenant] and is_base58check_address(receiver), "Invalid target")
+    for n in (cfg["orders"], cfg["max_order_sun"], cfg["max_total_sun"], cfg["quote"]["duration_seconds"]):
+        require(type(n) is int and n > 0, "Expected positive integers")
+    url = httpx.URL(cfg["base_url"])
+    require(
+        url.scheme == "https" or (url.scheme == "http" and url.host in ("localhost", "127.0.0.1")),
+        "Use HTTPS or local tunnel",
+    )
+    chain = Tron(provider=HTTPProvider("https://nile.trongrid.io", api_key=os.getenv("TE_RPC_API_KEY")))
+    require(chain.get_block(0)["blockID"] == cfg["genesis"], "Nile genesis mismatch")
+    print("Nile", cfg["orders"], "orders, max SUN", cfg["max_total_sun"], "to", cfg["collector"])
+    if not args.send_nile_trx:
+        print("Preflight only")
+        return
+    import fcntl
+
+    folder = args.folder
+    if not args.resume:
+        folder.mkdir(parents=True, exist_ok=False)
+    with (
+        (folder / "lock").open("a") as lock,
+        httpx.Client(base_url=str(url).rstrip("/") + "/v1/", timeout=30) as client,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path = folder / "state.json"
+        if args.resume:
+            state = json.loads(path.read_text())
+            require(state["config"] == cfg, "Batch configuration changed")
+        else:
+            rows = []
+            for i in range(cfg["orders"]):
+                tenant, receiver = cfg["targets"][i % len(cfg["targets"])]
+                rows.append(
+                    dict(
+                        tenant_id=tenant,
+                        receiver=receiver,
+                        payer_address=cfg["payer"],
+                        payment_mode="auto",
+                        idempotency_key=uuid.uuid4().hex,
+                    )
+                )
+            state = dict(config=cfg, rows=rows)
+            save(path, state)
+        run(folder, state, keys, client, chain, wallet)
+
+
+if __name__ == "__main__":
+    main()
