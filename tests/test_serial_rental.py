@@ -94,3 +94,50 @@ def test_serial(tmp_path, monkeypatch, failure):
         run()
         assert chain.broadcast.call_count == 2
         assert len((tmp_path / "batch.csv").read_text().splitlines()) == 3
+
+
+def test_simulated_resume(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from tronenergy_domain import config
+    from tronenergy_storage import db
+    from tronenergy_telegram import repository
+
+    monkeypatch.delenv("TENANT_KEYS", raising=False)
+    monkeypatch.setenv("TE_DATABASE_URL", "test")
+    monkeypatch.setenv("TE_TG_BOT_ID", "1")
+    cfg = {"receiver": PrivateKey.random().public_key.to_base58check_address()}
+    args = SimpleNamespace(auto_register=True, users=200, orders_per_user=2)
+    assert runner.configure(cfg, args) == {}
+    assert cfg["orders"] == 400
+    state = runner.simulated_batch(cfg)
+    assert len({u["user_id"] for u in state["users"]}) == 200
+    path = tmp_path / "state.json"
+    runner.save(path, state)
+    monkeypatch.setattr(config, "settings", lambda: SimpleNamespace(network="nile"))
+    monkeypatch.setattr(repository, "settings", lambda: SimpleNamespace(bot_id=state["bot_id"]))
+    registry = {}
+
+    def register(uid, chat):
+        assert uid == chat
+        registry.setdefault(uid, dict(active=True, chat_id=chat, tenant_id=str(uid)))
+        if len(registry) == 2 and not state.get("interrupted"):
+            state["interrupted"] = True
+            raise TimeoutError
+        return registry[uid]
+
+    monkeypatch.setattr(repository, "register", register)
+    monkeypatch.setattr(db, "transaction", nullcontext)
+    monkeypatch.setattr(db, "one", lambda conn, sql, params: dict(api_key="private-key-" + params[-1]))
+    with pytest.raises(TimeoutError):
+        runner.register_targets(state, path, {})
+    keys = {}
+    targets = runner.register_targets(json.loads(path.read_text()), path, keys)
+    assert len(registry) == len(keys) == len(targets) == 200
+    assert "private-key-" not in path.read_text()
+    monkeypatch.setattr(repository, "register", Mock(side_effect=AssertionError))
+    assert runner.register_targets(json.loads(path.read_text()), path, {}) == targets
+    monkeypatch.setattr(db, "one", lambda *args: None)
+    with pytest.raises(RuntimeError, match="active test binding"):
+        runner.register_targets(json.loads(path.read_text()), path, {})

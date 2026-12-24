@@ -188,6 +188,77 @@ def run(folder, state, keys, client, chain, wallet):
         print("COMPLETED via API only. Set TE_DATABASE_URL and resume for reconciliation.")
 
 
+def configure(cfg, args):
+    if not args.auto_register:
+        require(args.users is None and args.orders_per_user is None, "Use --auto-register with user counts")
+        keys = json.loads(Path(os.environ["TENANT_KEYS"]).read_text())
+        require(cfg["targets"], "Missing targets")
+        for tenant, receiver in cfg["targets"]:
+            require(keys[tenant] and is_base58check_address(receiver), "Invalid target")
+        return keys
+    require(
+        args.users and args.users > 0 and args.orders_per_user and args.orders_per_user > 0,
+        "Specify positive --users and --orders-per-user",
+    )
+    require(os.getenv("TE_DATABASE_URL"), "Set TE_DATABASE_URL for the writable Nile test database")
+    require("targets" not in cfg and "orders" not in cfg, "Replace targets and orders with receiver")
+    require(is_base58check_address(cfg["receiver"]), "Invalid receiver")
+    cfg.update(
+        users=args.users, orders_per_user=args.orders_per_user, orders=args.users * args.orders_per_user
+    )
+    return {}
+
+
+def simulated_batch(cfg):
+    import secrets
+
+    # Separate bigint namespace, outside real Telegram IDs. Persist before the first registration.
+    return dict(
+        config=cfg,
+        rows=[],
+        bot_id=(1 << 60) + secrets.randbits(59),
+        users=[
+            dict(user_id=(1 << 60) + i) for i in secrets.SystemRandom().sample(range(1 << 59), cfg["users"])
+        ],
+    )
+
+
+def register_targets(state, path, keys):
+    from tronenergy_domain.config import settings as domain_settings
+    from tronenergy_storage.db import one, transaction
+    from tronenergy_telegram import repository
+
+    require(domain_settings().network == "nile", "Nile test database only")
+    bot = state["bot_id"]
+    require(1 << 60 <= bot < 1 << 61, "Invalid simulated bot")
+    os.environ["TE_TG_BOT_ID"] = str(bot)
+    require(repository.settings().bot_id == bot, "Unexpected bot settings")
+    targets = []
+    for user in state["users"]:
+        uid = user["user_id"]
+        require(1 << 60 <= uid < 1 << 61, "Invalid simulated user")
+        if "tenant_id" not in user:
+            binding = repository.register(uid, uid)
+            require(binding["active"] and binding["chat_id"] == uid, "Inactive or unexpected binding")
+            user["tenant_id"] = binding["tenant_id"]
+            save(path, state)
+        tenant = user["tenant_id"]
+        with transaction() as conn:
+            customer = one(
+                conn,
+                """SELECT c.api_key FROM telegram_customers c
+                JOIN telegram_bindings b ON b.tenant_id=c.tenant_id
+                WHERE b.bot_id=%s AND b.user_id=%s AND b.chat_id=%s AND b.active AND c.tenant_id=%s""",
+                (bot, uid, uid, tenant),
+            )
+        require(customer and customer["api_key"], "Missing active test binding. Check batch database")
+        keys[tenant] = customer["api_key"]
+        targets.append((tenant, state["config"]["receiver"]))
+    require(len(keys) == state["config"]["users"], "Unexpected tenant count")
+    print("Simulated Telegram tenants:", len(keys), flush=True)
+    return targets
+
+
 def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -195,17 +266,20 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--send-nile-trx", action="store_true")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--auto-register", action="store_true", help="Register synthetic users in the Nile test database"
+    )
+    parser.add_argument("--users", type=int)
+    parser.add_argument("--orders-per-user", type=int)
     args = parser.parse_args()
     os.umask(0o077)
     cfg = json.loads(args.config.read_text())
-    keys = json.loads(Path(os.environ["TENANT_KEYS"]).read_text())
+    keys = configure(cfg, args)
+    require(is_base58check_address(cfg["collector"]), "Check collector")
     secret = Path(os.environ["PAYER_KEY_FILE"])
     require(not secret.stat().st_mode & 0o077, "chmod 600 the payer key")
     wallet = PrivateKey(bytes.fromhex(secret.read_text().strip()))
     require(wallet.public_key.to_base58check_address() == cfg["payer"] != cfg["collector"], "Wrong wallet")
-    require(cfg["targets"] and is_base58check_address(cfg["collector"]), "Check targets and collector")
-    for tenant, receiver in cfg["targets"]:
-        require(keys[tenant] and is_base58check_address(receiver), "Invalid target")
     for n in (cfg["orders"], cfg["max_order_sun"], cfg["max_total_sun"], cfg["quote"]["duration_seconds"]):
         require(type(n) is int and n > 0, "Expected positive integers")
     url = httpx.URL(cfg["base_url"])
@@ -234,9 +308,13 @@ def main():
             state = json.loads(path.read_text())
             require(state["config"] == cfg, "Batch configuration changed")
         else:
+            state = simulated_batch(cfg) if args.auto_register else dict(config=cfg, rows=[])
+            save(path, state)
+        targets = register_targets(state, path, keys) if args.auto_register else cfg["targets"]
+        if not state["rows"]:
             rows = []
             for i in range(cfg["orders"]):
-                tenant, receiver = cfg["targets"][i % len(cfg["targets"])]
+                tenant, receiver = targets[i % len(targets)]
                 rows.append(
                     dict(
                         tenant_id=tenant,
@@ -246,7 +324,7 @@ def main():
                         idempotency_key=uuid.uuid4().hex,
                     )
                 )
-            state = dict(config=cfg, rows=rows)
+            state["rows"] = rows
             save(path, state)
         run(folder, state, keys, client, chain, wallet)
 

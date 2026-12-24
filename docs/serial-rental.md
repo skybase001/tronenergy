@@ -2,6 +2,44 @@
 
 在 tronenergy 仓库根目录运行，无需 k6。只使用专用 Nile 测试钱包，禁止复用主网私钥。每单实时询价、下单、按 expected_amount_sun 签名转账，等后台确认 PAID 或 FULFILLED 且 paid_txid 一致后才发下一单。租期可以重叠。全部付款后轮询到 COMPLETED，回收由服务端执行。400 单不保证同时 ACTIVE。
 
+## 推荐模式：随机模拟 Telegram 用户
+
+先按下方第 1 节安装依赖并准备 PAYER_KEY_FILE，跳过 TENANT_KEYS 和 tenant-keys.json。无需真实 Telegram 账号、Bot Token 或手动生成客户 API Key。此模式调用现有 register() 注册并通过网关下单，不会向 Telegram 发送消息，也不测试聊天交互。
+
+必须在运行脚本的进程中设置 TE_DATABASE_URL，连接到与测试网关相同的**专用 Nile 测试库**。核实连接目标，脚本不会自动判断数据库是否属于生产环境。需要读写注册相关表 telegram_customers、telegram_bindings、telegram_audit，并能读取对账业务表。确认已应用 003_telegram.sql、004_telegram_registration.sql 和支付、多笔委托相关迁移。数据库不对外开放时在有内网访问权限的机器上执行或使用 SSH 隧道。不要把连接密码写入批次配置。
+
+在 secrets/auto.json 中填入以下配置，地址和预算按实际测试替换。receiver 是接收能量的地址，collector 是平台收取 TRX 的地址。不要再填 targets 或 orders。
+
+```json
+{
+  "base_url": "http://127.0.0.1:8000",
+  "genesis": "替换为已核实的Nile创世区块ID",
+  "payer": "付款钱包地址",
+  "collector": "平台收款地址",
+  "receiver": "已激活的能量接收地址",
+  "quote": {"resource_type":"ENERGY","target_units":65000,"duration_seconds":3600},
+  "max_order_sun": 30000000,
+  "max_total_sun": 120000000
+}
+```
+
+先试 2 人各 2 单。预检不注册、不写库、不付款，也不验证数据库连接。第二条命令会写入用户并实际支付 Nile TRX。
+
+```bash
+python scripts/serial_rental.py secrets/auto.json runs/tg01 --auto-register --users 2 --orders-per-user 2
+python -u scripts/serial_rental.py secrets/auto.json runs/tg01 --auto-register --users 2 --orders-per-user 2 --send-nile-trx
+```
+
+扩大到 200 人时，另存 secrets/auto400.json 并重新核定整批预算。上例总额仅 120 TRX，超预算会停止。每轮依次为每人下一单，两轮共 400 单。
+
+```bash
+python -u scripts/serial_rental.py secrets/auto400.json runs/tg400 --auto-register --users 200 --orders-per-user 2 --send-nile-trx
+```
+
+中断后在原执行命令末尾追加 `--resume`，保留原目录、同一数据库和人数参数。每个新批次使用独立模拟 Bot ID 和随机用户 ID。state.json 记录绑定关系，API Key 由服务端注册逻辑写入测试库，脚本只在内存中使用。绑定被撤销时停止。测试结束后保留测试库记录供对账，不自动清理。结果与异常处理见第 4 节。
+
+## 手动租户模式与通用环境准备
+
 ## 1. 检查环境
 
 - 按[自动收款配置](payments/README.md)启用 Nile 支付、签名与广播。确认扫描已追平，payment-worker、rental-worker、observer、chain、signer 正常，资源池容量足够。重复向同一地址交付需已应用 005_multiple_delegations.sql。
