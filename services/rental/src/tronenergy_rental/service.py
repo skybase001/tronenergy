@@ -41,6 +41,13 @@ def idem(conn, tenant, route, key, body, action):
 
 
 def transition(conn, order, status, actor, details=None):
+    if status in ("ACTIVE", "COMPLETED", "RECONCILING"):
+        # Same transaction as HELD -> COMMITTED or reclaim. UPDATE locks the
+        # pool until commit, so a waiter cannot reuse a pre-confirmation snapshot.
+        conn.execute(
+            "UPDATE pools SET version=version+1,capacity_version=capacity_version+1 WHERE id=%s",
+            (order["pool_id"],),
+        )
     version = order["version"] + 1
     conn.execute("UPDATE orders SET status=%s,version=%s WHERE id=%s", (status, version, order["id"]))
     conn.execute(
@@ -89,30 +96,63 @@ def create_order(conn, tenant, data):
     return {"order_id": oid, "status": "PENDING_APPROVAL"}
 
 
+def snapshot_version_matches(pool, snap):
+    # Old chain-service instances report only the stricter business revision.
+    field = "capacity_version" if "capacity_version" in snap else "version"
+    return pool[field] == snap[field]
+
+
 def approve(conn, oid, actor, data, snapshots, *, reserve_only=False):
     order = order_for(conn, oid)
     if order["status"] != "PENDING_APPROVAL":
         raise Error("INVALID_STATE", "order cannot be approved")
     if order["approval_expires_at"] <= now():
         raise Error("APPROVAL_EXPIRED", "manual approval window expired")
-    # Lock candidates in a stable order. RPC snapshots were fetched before entering the transaction.
+    # All RPC calls precede this transaction. Read HELD in a separate statement
+    # after acquiring the pool row lock to see the previous holder's commit.
+    reasons = set()
+    if not snapshots and one(conn, "SELECT 1 FROM pools WHERE paused LIMIT 1"):
+        reasons.add("POOL_PAUSED")
     for snap in sorted(snapshots, key=lambda x: x["pool_id"]):
         pool = one(conn, "SELECT * FROM pools WHERE id=%s FOR UPDATE", (snap["pool_id"],))
-        if not pool or pool["paused"] or pool["version"] != snap["version"]:
-            continue
-        if pool["address"] == order["receiver"]:
-            continue
-        if (now() - snap["observed_at"]).total_seconds() > settings().snapshot_ttl_seconds:
-            continue
-        # Conservative: subtract HELD only. COMMITTED delegations are already reflected at head.
-        # Pending broadcasts may already affect head: temporary double subtraction is safe.
-        held = one(
-            conn,
-            """SELECT COALESCE(sum(stake_sun),0) AS value FROM reservations
-                            WHERE pool_id=%s AND resource_type=%s AND status='HELD'""",
-            (pool["id"], order["resource_type"]),
-        )["value"]
-        if snap["max_delegatable_sun"] - held < order["stake_sun"]:
+        held = None
+        reason = None
+        if not pool:
+            reason = "POOL_UNAVAILABLE"
+        elif pool["paused"]:
+            reason = "POOL_PAUSED"
+        elif pool["address"] == order["receiver"]:
+            reason = "POOL_RECEIVER_CONFLICT"
+        elif not snapshot_version_matches(pool, snap):
+            reason = "CAPACITY_VERSION_CONFLICT"
+        elif (now() - snap["observed_at"]).total_seconds() > settings().snapshot_ttl_seconds:
+            reason = "CAPACITY_SNAPSHOT_EXPIRED"
+        else:
+            # COMMITTED is already reflected on chain. Keep uncertain delegations HELD.
+            held = one(
+                conn,
+                """SELECT COALESCE(sum(stake_sun),0) AS value FROM reservations
+                    WHERE pool_id=%s AND resource_type=%s AND status='HELD'""",
+                (pool["id"], order["resource_type"]),
+            )["value"]
+            if snap["max_delegatable_sun"] - held < order["stake_sun"]:
+                reason = "INSUFFICIENT_CAPACITY"
+        if reason:
+            reasons.add(reason)
+            field = "capacity_version" if "capacity_version" in snap else "version"
+            logging.getLogger("rental-worker").info(
+                "pool_candidate_rejected",
+                extra={
+                    "order_id": oid,
+                    "pool_id": snap["pool_id"],
+                    "error_code": reason,
+                    "snapshot_version": snap[field],
+                    "current_version": pool[field] if pool else None,
+                    "max_delegatable_sun": snap["max_delegatable_sun"],
+                    "held_sun": int(held) if held is not None else None,
+                    "required_sun": order["stake_sun"],
+                },
+            )
             continue
         conn.execute("UPDATE pools SET version=version+1 WHERE id=%s", (pool["id"],))
         conn.execute(
@@ -131,7 +171,17 @@ def approve(conn, oid, actor, data, snapshots, *, reserve_only=False):
         )
         transition(conn, order, "RESERVED", actor, data.model_dump())
         return {"order_id": oid, "status": "RESERVED"}
-    raise Error("INSUFFICIENT_CAPACITY", "no pool has sufficient fresh capacity")
+    # An invalid snapshot cannot establish that capacity is exhausted.
+    for code, message in (
+        ("CAPACITY_VERSION_CONFLICT", "pool capacity changed after snapshot"),
+        ("CAPACITY_SNAPSHOT_EXPIRED", "capacity snapshot expired"),
+        ("INSUFFICIENT_CAPACITY", "available capacity below required stake"),
+        ("POOL_RECEIVER_CONFLICT", "pool cannot delegate to itself"),
+        ("POOL_PAUSED", "pool paused"),
+    ):
+        if code in reasons:
+            raise Error(code, message)
+    raise Error("POOL_UNAVAILABLE", "no eligible resource pool")
 
 
 def cancel(conn, oid, tenant, reason):
@@ -180,8 +230,6 @@ def apply_result(oid, action, result):
                 from datetime import datetime, timezone
 
                 start = datetime.fromtimestamp(delivered, timezone.utc)
-                conn.execute("SELECT id FROM pools WHERE id=%s FOR UPDATE", (order["pool_id"],))
-                conn.execute("UPDATE pools SET version=version+1 WHERE id=%s", (order["pool_id"],))
                 conn.execute("UPDATE reservations SET status='COMMITTED' WHERE order_id=%s", (oid,))
                 conn.execute(
                     "UPDATE orders SET delivered_at=%s,expires_at=%s WHERE id=%s",
@@ -199,6 +247,8 @@ def apply_result(oid, action, result):
             elif order["status"] != "RECONCILING":
                 transition(conn, order, "RECONCILING", "observer", {"reason": "reclaim_failed"})
         elif result["status"] == "RECONCILING" and order["status"] not in (
-            "ACTIVE", "COMPLETED", "RECONCILING"
+            "ACTIVE",
+            "COMPLETED",
+            "RECONCILING",
         ):
             transition(conn, order, "RECONCILING", "observer")

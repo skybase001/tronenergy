@@ -35,8 +35,10 @@ def setup(database, monkeypatch):
 
 def snapshots(capacity=4000000):
     with transaction() as conn:
-        version = one(conn, "SELECT version FROM pools WHERE id='p'")["version"]
-    return [{"pool_id": "p", "version": version, "observed_at": now(), "max_delegatable_sun": capacity}]
+        version = one(conn, "SELECT capacity_version FROM pools WHERE id='p'")["capacity_version"]
+    return [
+        {"pool_id": "p", "capacity_version": version, "observed_at": now(), "max_delegatable_sun": capacity}
+    ]
 
 
 def create(capacity=4000000, tenant="t", payer=PAYER):
@@ -250,38 +252,57 @@ def test_scanner_records_and_resumes_without_broadcast(setup, monkeypatch, fault
         assert one(conn, "SELECT status FROM payment_intents")["status"] == "PAID"
 
 
-def test_concurrent_orders_cannot_overreserve(setup):
+@pytest.mark.parametrize("users,accepted", [(2, 1), (2, 2), (10, 10), (50, 50), (100, 100)])
+def test_concurrent_orders_share_snapshot_without_overreservation(setup, users, accepted):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    barrier = Barrier(2)
-    snaps = snapshots(2000000)
+    from tronpy.keys import to_base58check_address
+
+    capacity = accepted * 2_000_000
+    barrier = Barrier(users)
     with transaction() as conn:
         conn.execute(
-            """INSERT INTO quotes SELECT 'q2','other',resource_type,target_units,stake_sun,
-            duration_seconds,price_sun,price_version,expires_at,created_at FROM quotes WHERE id='q'"""
+            """INSERT INTO quotes SELECT 'batch-'||i,'tenant-'||i,resource_type,target_units,stake_sun,
+            duration_seconds,price_sun,price_version,expires_at,created_at
+            FROM quotes CROSS JOIN generate_series(1,%s::int) i WHERE id='q'""",
+            (users,),
         )
+    snaps = snapshots(capacity)
 
-    def attempt(tenant, quote, payer, receiver):
-        data = OrderInput(quote_id=quote, receiver_address=receiver, payer_address=payer)
-        barrier.wait(timeout=5)
+    def attempt(i):
+        data = OrderInput(
+            quote_id=f"batch-{i}",
+            receiver_address=RECEIVER,
+            payer_address=to_base58check_address(f"41{i:040x}"),
+        )
+        barrier.wait(timeout=10)
         try:
             with transaction() as conn:
-                payments.create_payment_order(conn, tenant, data, snaps)
+                payments.create_payment_order(conn, f"tenant-{i}", data, snaps)
             return "created"
         except Error as exc:
             return exc.code
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        first = executor.submit(attempt, "t", "q", PAYER, RECEIVER)
-        second = executor.submit(attempt, "other", "q2", "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7", PAYER)
-        assert sorted([first.result(timeout=10), second.result(timeout=10)]) == [
-            "INSUFFICIENT_CAPACITY",
-            "created",
-        ]
+    with ThreadPoolExecutor(max_workers=users) as executor:
+        outcomes = list(executor.map(attempt, range(1, users + 1)))
+        assert outcomes.count("created") == accepted
+        assert outcomes.count("INSUFFICIENT_CAPACITY") == users - accepted
     with transaction() as conn:
-        assert one(conn, "SELECT sum(stake_sun) AS n FROM reservations WHERE status='HELD'")["n"] == 2000000
-        assert one(conn, "SELECT count(*) AS n FROM payment_intents")["n"] == 1
+        assert one(conn, "SELECT sum(stake_sun) AS n FROM reservations WHERE status='HELD'")["n"] == capacity
+        assert one(conn, "SELECT count(*) AS n FROM payment_intents")["n"] == accepted
+        assert one(conn, "SELECT version,capacity_version FROM pools") == dict(
+            version=accepted, capacity_version=0
+        )
+
+
+def test_paid_fulfillment_reuses_pre_reservation_snapshot(setup):
+    snaps = snapshots()
+    result = create()
+    record(transfer(result["payment"]))
+    with transaction() as conn:
+        payments.fulfill_payment(conn, result["order_id"], snaps)
+        assert one(conn, "SELECT status FROM orders")["status"] == "RESERVED"
 
 
 def test_failed_fulfillment_rotates_to_other_orders(setup, monkeypatch):

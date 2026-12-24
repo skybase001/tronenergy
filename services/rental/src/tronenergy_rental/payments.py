@@ -7,7 +7,7 @@ from tronenergy_domain.config import settings
 from tronenergy_domain.models import Approval, Error, now
 from tronenergy_storage.db import audit, one
 
-from .service import approve, create_order, identifier, order_for, transition
+from .service import approve, create_order, identifier, order_for, snapshot_version_matches, transition
 
 # Issuance and scanning serialize their short DB transactions, never RPC calls.
 PAYMENT_LOCK = 875211
@@ -214,7 +214,7 @@ def fulfill_payment(conn, oid, snapshots):
         review_order(conn, order, payment, "POOL_UNAVAILABLE")
         return
     if (
-        pool["version"] != snap["version"]
+        not snapshot_version_matches(pool, snap)
         or (now() - snap["observed_at"]).total_seconds() > settings().snapshot_ttl_seconds
     ):
         raise Error("STALE_CAPACITY", "refresh capacity before fulfillment", 503, True)

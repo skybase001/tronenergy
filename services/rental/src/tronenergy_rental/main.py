@@ -280,7 +280,7 @@ def pause(
         def write():
             row = one(
                 conn,
-                "UPDATE pools SET paused=%s,version=version+1 WHERE id=%s RETURNING id",
+                "UPDATE pools SET paused=%s,version=version+1,capacity_version=capacity_version+1 WHERE id=%s RETURNING id",
                 (action == "pause", pid),
             )
             if not row:

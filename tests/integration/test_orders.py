@@ -31,8 +31,15 @@ def order(receiver=RECEIVER):
 
 def snapshot():
     with transaction() as conn:
-        version = one(conn, "SELECT version FROM pools WHERE id='pool'")["version"]
-    return [{"pool_id": "pool", "version": version, "max_delegatable_sun": 2_000_000, "observed_at": now()}]
+        version = one(conn, "SELECT capacity_version FROM pools WHERE id='pool'")["capacity_version"]
+    return [
+        {
+            "pool_id": "pool",
+            "capacity_version": version,
+            "max_delegatable_sun": 2_000_000,
+            "observed_at": now(),
+        }
+    ]
 
 
 def test_idempotency_conflict_and_rollback(database):
@@ -102,6 +109,7 @@ def test_lifecycle_and_stale_claim(database):
         "DELEGATE",
         {"status": "CONFIRMED", "block_timestamp": int(now().timestamp() * 1000), "txid": "delegate"},
     )
+    assert snapshot()[0]["capacity_version"] == 1
     finish(second, "DONE")
     with transaction() as conn:
         conn.execute("UPDATE orders SET expires_at=now()-interval '1 second' WHERE id=%s", (oid,))
@@ -109,6 +117,7 @@ def test_lifecycle_and_stale_claim(database):
     reclaim = claim("worker-c")
     assert reclaim["action"] == "RECLAIM"
     apply_result(oid, "RECLAIM", {"status": "FAILED", "txid": "failed-reclaim"})
+    assert snapshot()[0]["capacity_version"] == 2
     # A replayed delegation confirmation must not erase a later reclaim failure.
     apply_result(
         oid,
@@ -118,16 +127,20 @@ def test_lifecycle_and_stale_claim(database):
     with transaction() as conn:
         assert one(conn, "SELECT status FROM orders WHERE id=%s", (oid,))["status"] == "RECONCILING"
     apply_result(oid, "RECLAIM", {"status": "CONFIRMED", "txid": "reclaim"})
+    assert snapshot()[0]["capacity_version"] == 3
     with transaction() as conn:
         assert one(conn, "SELECT status FROM orders WHERE id=%s", (oid,))["status"] == "COMPLETED"
         assert one(conn, "SELECT status FROM reservations WHERE order_id=%s", (oid,))["status"] == "RELEASED"
 
 
-@pytest.mark.parametrize("action,result_status", [
-    ("DELEGATE", "RECONCILING"),
-    ("RECLAIM", "RECONCILING"),
-    ("RECLAIM", "FAILED"),
-])
+@pytest.mark.parametrize(
+    "action,result_status",
+    [
+        ("DELEGATE", "RECONCILING"),
+        ("RECLAIM", "RECONCILING"),
+        ("RECLAIM", "FAILED"),
+    ],
+)
 def test_repeated_reconciliation_is_idempotent(database, action, result_status):
     seed()
     oid = order()
@@ -148,8 +161,14 @@ def test_repeated_reconciliation_is_idempotent(database, action, result_status):
         apply_result(oid, action, result)
     with transaction() as conn:
         assert one(conn, "SELECT status,version FROM orders WHERE id=%s", (oid,)) == before
-        assert one(conn, "SELECT count(*) AS n FROM order_events WHERE order_id=%s AND type='RECONCILING'",
-                   (oid,))["n"] == 1
+        assert (
+            one(
+                conn,
+                "SELECT count(*) AS n FROM order_events WHERE order_id=%s AND type='RECONCILING'",
+                (oid,),
+            )["n"]
+            == 1
+        )
     # Continued observation must still accept a late confirmation.
     apply_result(oid, action, confirmed)
     with transaction() as conn:
@@ -195,3 +214,27 @@ def test_waiting_for_pair_does_not_exhaust_retries(database, monkeypatch):
     assert task["status"] == "PENDING"
     assert task["attempts"] == 20
     assert task["owner"] is None
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["CAPACITY_SNAPSHOT_EXPIRED", "CAPACITY_VERSION_CONFLICT", "POOL_PAUSED", "POOL_RECEIVER_CONFLICT"],
+)
+def test_capacity_rejections(database, reason):
+    seed()
+    oid = order()
+    snap = snapshot()
+    with transaction() as conn:
+        if reason == "CAPACITY_SNAPSHOT_EXPIRED":
+            snap[0]["observed_at"] -= timedelta(hours=1)
+        elif reason == "CAPACITY_VERSION_CONFLICT":
+            conn.execute("UPDATE pools SET capacity_version=capacity_version+1")
+        elif reason == "POOL_PAUSED":
+            conn.execute("UPDATE pools SET paused=true")
+        else:
+            conn.execute("UPDATE pools SET address=%s", (RECEIVER,))
+    with pytest.raises(Error) as err, transaction() as conn:
+        approve(conn, oid, "admin", Approval(reason="paid", settlement_reference="ref"), snap)
+    assert err.value.code == reason
+    with transaction() as conn:
+        assert not one(conn, "SELECT 1 FROM reservations")

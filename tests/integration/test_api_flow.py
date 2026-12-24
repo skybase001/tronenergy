@@ -48,12 +48,20 @@ def test_http_quote_order_approval_and_tenant_isolation(database, monkeypatch):
                 {
                     "pool_id": row["id"],
                     "version": row["version"],
+                    "capacity_version": row["capacity_version"],
                     "max_delegatable_sun": 4000000,
                     "observed_at": now().isoformat(),
                 }
             ]
         raise AssertionError(path)
 
+    from datetime import timedelta
+
+    monkeypatch.setattr(
+        rental,
+        "fetch_quote",
+        lambda *_: {"price_sun": 1000, "price_version": "test", "valid_until": now() + timedelta(minutes=5)},
+    )
     monkeypatch.setattr(rental, "chain", chain)
     client = TestClient(api.app)
 

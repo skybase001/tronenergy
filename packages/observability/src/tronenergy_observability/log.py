@@ -24,6 +24,12 @@ class JsonFormatter(logging.Formatter):
         for key in (
             "request_id",
             "order_id",
+            "pool_id",
+            "snapshot_version",
+            "current_version",
+            "max_delegatable_sun",
+            "held_sun",
+            "required_sun",
             "operation_id",
             "txid",
             "duration_ms",

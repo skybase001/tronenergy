@@ -56,6 +56,11 @@ STATES = {
 ERRORS = {
     "PAYMENT_ADDRESS_REQUIRED": "未收到付款地址，请重新租赁并填写实际转出 TRX 的钱包地址。",
     "PAYMENT_PAYER_IS_RECEIVER": "付款地址不能是平台收款地址，请填写实际转出 TRX 的个人钱包地址。",
+    "CAPACITY_VERSION_CONFLICT": "资源池状态已变化，请重新获取报价。",
+    "CAPACITY_SNAPSHOT_EXPIRED": "资源池容量信息已过期，请重新获取报价。",
+    "POOL_RECEIVER_CONFLICT": "接收地址不能与资源池地址相同。",
+    "POOL_PAUSED": "资源池已暂停。",
+    "POOL_UNAVAILABLE": "当前没有可用资源池。",
     "INSUFFICIENT_CAPACITY": "当前资源池不足，未创建付款单，请稍后重试。",
     "PRICING_UNAVAILABLE": "实时价格暂不可用，请稍后重新报价。",
     "PAYMENT_ALREADY_PENDING": "你或该付款地址已有待付款单，请先完成或取消，使用 /orders 查看。",

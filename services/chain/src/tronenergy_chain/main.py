@@ -72,6 +72,7 @@ def capacity(resource: str):
             {
                 "pool_id": pool["id"],
                 "version": pool["version"],
+                "capacity_version": pool["capacity_version"],
                 "max_delegatable_sun": amount,
                 "block_number": block,
                 "observed_at": now().isoformat(),
