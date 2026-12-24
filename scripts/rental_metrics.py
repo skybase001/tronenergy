@@ -3,6 +3,7 @@
 import csv
 import json
 import os
+import threading
 import time
 from collections import Counter, defaultdict
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ from statistics import mean
 
 import psycopg
 
+_write_lock = threading.Lock()
 _writer = ContextVar("metrics", default=None)
 HTTP = {"quote", "create_order", "get_order"}
 LABELS = dict(
@@ -46,16 +48,17 @@ def measure(operation, attempt=1, order_id=""):
         info["result"] = type(exc).__name__
         raise
     finally:
-        writer.writerow(
-            [
-                start,
-                operation,
-                round((time.perf_counter() - tick) * 1000, 4),
-                info.get("result", "ok"),
-                attempt,
-                info.get("order_id", order_id),
-            ]
-        )
+        with _write_lock:
+            writer.writerow(
+                [
+                    start,
+                    operation,
+                    round((time.perf_counter() - tick) * 1000, 4),
+                    info.get("result", "ok"),
+                    attempt,
+                    info.get("order_id", order_id),
+                ]
+            )
 
 
 def stats(values):
@@ -99,6 +102,7 @@ def summarize(folder, state, outcome):
     groups = defaultdict(list)
     errors = defaultdict(Counter)
     retries = Counter()
+    order_events = []
     http_count = 0
     first = last = None
     path = folder / "latency.csv"
@@ -116,6 +120,8 @@ def summarize(folder, state, outcome):
                     notes.append("已跳过不完整采样行")
                     continue
                 retries[op] += int(attempt > 1)
+                if op == "create_order":
+                    order_events.extend([(start, 1), (start + ms / 1000, -1)])
                 if op in HTTP:
                     http_count += 1
                     first = min(first or start, start)
@@ -168,10 +174,16 @@ def summarize(folder, state, outcome):
             else None,
             **stats(groups[op]),
         )
+    peak = active = 0
+    for _, delta in sorted(order_events):
+        active += delta
+        peak = max(peak, active)
     window = last - first if http_count else 0
     return dict(
         generated_utc=datetime.now(UTC).isoformat(),
         outcome=outcome,
+        concurrency=state["config"].get("concurrency", 1),
+        peak_order_requests=peak,
         planned=state["config"]["orders"],
         created=len(ids),
         paid=sum(bool(r.get("paid")) for r in rows),
@@ -189,15 +201,16 @@ def render(report):
     def show(x):
         return "—" if x is None else escape(str(x))
 
-    html = """<!doctype html><html lang="zh"><meta charset="utf-8"><title>Nile 串行租赁测试</title>
+    html = """<!doctype html><html lang="zh"><meta charset="utf-8"><title>Nile 租赁测试</title>
     <style>body{font:15px system-ui;color:#163545;background:#f3f7f9;margin:4%}
     table{background:white;border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
     th,td{text-align:right;padding:10px;border-bottom:1px solid #d7e3ea;white-space:nowrap}
     th{background:#12374b;color:white}td:first-child,th:first-child{text-align:left}
     tr:hover{background:#e4f6f2}b{color:#087669}section{overflow:auto}p{line-height:1.8}</style>
-    <h1>Nile 串行租赁测试</h1>"""
+    <h1>Nile 租赁测试</h1>"""
     html += f"""<p>{report["generated_utc"]} · {show(report["outcome"])}</p>
     <h2>完成 {report["completed"]} / {report["planned"]}　建单 {report["created"]}　付款匹配 {report["paid"]}</h2>
+    <p>配置并发度 {report["concurrency"]} · 下单请求同时在途峰值 {report["peak_order_requests"]}</p>
     <p>HTTP 共 {report["http_attempts"]} 次，观测窗口 {report["http_window_s"]} 秒，平均 <b>{show(report["http_rps"])} RPS</b></p>"""
     for business in (False, True):
         html += "<h2>" + ("业务阶段" if business else "客户端调用") + " · ms</h2><section><table><tr>"

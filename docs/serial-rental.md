@@ -139,3 +139,69 @@ python scripts/serial_rental.py --report-only runs/tg01
 - HTTP RPS 为报价、下单和查询的总尝试数除以首次请求开始至末次请求结束的秒数，包含等待租期、轮询间隔和中断时间。串行批次不反映并发吞吐上限。
 - 广播到客户端发现付款包含轮询等待。后台付款耗时从 orders.created_at 到 PAYMENT_CONFIRMED，交付耗时从 PAYMENT_CONFIRMED 到 ACTIVE，完整交付从建单到 ACTIVE，回收延迟从 expires_at 到 COMPLETED。使用数据库记录的事件时间，缺失阶段不填零。
 - 续跑追加客户端样本，业务阶段按订单重新计算。强制终止可能缺失最后一条采样，可用 --report-only 重建报告。对账结果仍以 report.json 为准。
+
+## 6. 多用户独立钱包并发测试
+
+默认仍为单钱包串行。此模式仅用于专用 Nile 环境，复用第 1 节的安装和自动注册所需环境变量 TE_DATABASE_URL、PAYER_KEY_FILE。保持同一个已激活的能量接收地址时，需要多笔委托迁移。用户的付款钱包各自独立。先确认资源容量、支付扫描进度、剩余待支付名额及 RPC 配额。
+
+将 secrets/auto.json 复制为 secrets/parallel.json。payer 现在是分发测试币的主钱包，collector 仍为平台收款地址，receiver 仍为能量接收地址。保留其余配置，不填 targets、orders、concurrency。将以下四项合并进顶层 JSON，已有字段直接替换。
+
+```json
+{
+  "max_order_sun": 30000000,
+  "max_total_sun": 3000000000,
+  "fund_per_wallet_sun": 35000000,
+  "max_funding_sun": 3500000000
+}
+```
+
+示例按 100 人各 1 单设置，每个钱包分发 35 Nile TRX，一共转出 3500 测试 TRX，主钱包还需预留开户与交易费用。订单从子钱包余额支付，每笔最多 30 TRX。费用不会计入金额上限，示例余量不保证覆盖实际费用。默认不归集，追加 --sweep-wallets 可在对账通过后自动归集，详见第 7 节。请按实际报价调低预算。分发上限至少覆盖人数乘每人分发额，支付总上限至少覆盖总单数乘单笔上限，每人分发额须大于每人订单数乘单笔上限。
+
+先运行预检，不创建钱包或转账。确认测试环境和金额后，再执行第二条命令做两人小批量验证（按示例实际分发 70 测试 TRX）。
+
+```bash
+python scripts/serial_rental.py secrets/parallel.json runs/p02 --auto-register --users 2 --orders-per-user 1 --concurrency 2 --fund-wallets
+python -u scripts/serial_rental.py secrets/parallel.json runs/p02 --auto-register --users 2 --orders-per-user 1 --concurrency 2 --fund-wallets --send-nile-trx
+```
+
+100 人各 1 单的执行命令如下。此命令实际分发并支付 Nile TRX。
+
+```bash
+python -u scripts/serial_rental.py secrets/parallel.json runs/p100 \
+  --auto-register --users 100 --orders-per-user 1 \
+  --concurrency 100 --fund-wallets --send-nile-trx
+```
+
+- 每人生成一个独立钱包，分发交易逐笔广播，全部固化并确认余额后开始压测。分发按总用户数进行，与并发度无关。不得分享整个批次目录，wallets/*.key 是未加密的测试私钥（JSON 字符串）。保持目录 700、文件 600，备份时同时保护 state.json 和 wallets。只分享脱敏报告。
+- 每组先并发询价，再并发下单，然后并发支付和等待匹配。整组付款完成才进入下一组。并发度 20 对应 100 人分 5 组。每人多单时循环复用钱包，前一单已付款才能再次下单。后台交付及回收仍受服务端锁和资源池约束。
+- 部分请求失败时本组其他成功订单仍继续付款，之后停止新组。保留原命令、目录和参数，加 --resume 恢复。已记录分发或付款 txid 的交易不会重新签名。未固化、过期或拒绝的交易可能需要人工核查，不要通过换目录重复付款。已付款订单即便脚本中断仍需确保后台完成回收。
+- performance.html 和 performance.json 给出配置并发度及下单请求同时在途峰值（peak_order_requests）。峰值由客户端调用区间计算，可能包含本地连接等待。检查 create_order 的 P95、P99 和失败数，服务端实际并行处理情况要结合网关及数据库观察。
+
+## 7. 将子钱包剩余 Nile TRX 归集到原主钱包
+
+新批次在第 6 节执行命令末尾加上 `--sweep-wallets`。续跑也需保留此参数。脚本在全批 COMPLETED、数据库对账通过、性能报告生成后才开始归集。只支持独立钱包并发模式。以下命令实际分发、付款、归集：
+
+```bash
+python -u scripts/serial_rental.py secrets/parallel.json runs/p02-return \
+  --auto-register --users 2 --orders-per-user 1 --concurrency 2 \
+  --fund-wallets --send-nile-trx --sweep-wallets --sweep-reserve-sun 1000000
+```
+
+每个子钱包转出当前可用 TRX 余额减去预留额，包含额外转入的 TRX。仅使用专用测试钱包。默认预留 1000000 SUN（1 TRX），作为手续费缓冲，实际扣费后余款可能更少。预留额是固定值，不保证覆盖当前网络费用。余额不超过预留额时跳过。不会从平台收款地址转出已支付的租金。
+
+### 已完成批次和归集中断恢复
+
+使用原批次目录。需保留 state.json、对账成功的 report.json、wallets/ 和已生成的 sweep.json。独立模式不需要主钱包私钥、数据库连接或租户 Key。--return-to 必须与原配置 payer 完全相同。先预览，不广播：
+
+```bash
+MASTER='替换成原主钱包地址'
+python scripts/serial_rental.py --sweep-only runs/p100 --return-to "$MASTER"
+```
+
+核对目标和金额后执行下列命令。自定义预留额时，预览、执行和恢复均应传入相同的 --sweep-reserve-sun。
+
+```bash
+python scripts/serial_rental.py --sweep-only runs/p100 --return-to "$MASTER" --send-nile-trx
+```
+
+sweep.json 记录目标、预留额、逐钱包余额、转出额、交易 ID、固化状态、费用和 confirmed_sun 合计。广播之前先写入 pending。中断后重复上面的独立执行命令，已记录的交易只查固化回执，不重新签名。confirmed、skipped 和 failed 均不再发起转账。若 pending 超时或 failed，请按 txid 核查链上结果，尤其注意写入后、广播前中断可能导致交易从未发出。不要删除或回滚归集记录，不要在多个副本上执行。确认全部资金去向前保留钱包私钥。

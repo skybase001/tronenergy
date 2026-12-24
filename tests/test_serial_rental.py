@@ -201,3 +201,163 @@ def test_historical_report(tmp_path, monkeypatch):
     assert report["orders_ms"]["o"] == dict(payment=10000, delegation=6000, delivery=16000, reclaim=3000)
     assert report["http_rps"] is None
     assert not (tmp_path / "latency.csv").exists()
+
+
+@pytest.mark.parametrize("n,rounds", [(2, 2), (100, 1)])
+def test_concurrent_waves(tmp_path, monkeypatch, n, rounds):
+    from threading import Barrier
+
+    monkeypatch.delenv("TE_DATABASE_URL", raising=False)
+    monkeypatch.setattr(runner, "nile_client", lambda: None)
+    keys = {str(i): str(i) for i in range(n)}
+    wallets = {k: PrivateKey.random() for k in keys}
+    rows = [
+        dict(
+            tenant_id=k,
+            payer_address=wallets[k].public_key.to_base58check_address(),
+            receiver="r",
+            idempotency_key=str(i),
+        )
+        for i, k in enumerate(list(keys) * rounds)
+    ]
+    state = dict(config=dict(orders=n * rounds, concurrency=n, quote={}), rows=rows)
+    barrier = Barrier(n, timeout=15)
+
+    def api(req):
+        token = req.headers["Idempotency-Key"]
+        if req.url.path.endswith("quotes"):
+            if int(token.split("-")[0]) >= n:
+                assert rows[0]["paid"] and rows[1]["paid"]
+            return httpx.Response(200, json=dict(quote_id=token, price_sun=100))
+        barrier.wait()
+        assert json.loads(req.content)["payer_address"] == rows[int(token)]["payer_address"]
+        return httpx.Response(202, json={"order_id": token})
+
+    def settle(client, key, chain, wallet, cfg, row, spent, checkpoint):
+        assert wallet == wallets[key]
+        row["paid"] = True
+        checkpoint()
+
+    monkeypatch.setattr(runner, "settle", settle)
+    with httpx.Client(base_url="https://test/", transport=httpx.MockTransport(api)) as client:
+        with runner.metrics.recording(tmp_path, state):
+            runner.parallel_orders(tmp_path, state, keys, client, wallets)
+            runner.parallel_orders(tmp_path, state, keys, client, wallets)
+    report = json.loads((tmp_path / "performance.json").read_text(encoding="utf8"))
+    assert report["peak_order_requests"] == n
+    assert report["metrics_ms"]["create_order"]["samples"] == n * rounds
+    assert report["paid"] == n * rounds
+
+
+def test_funding_resume(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    if sys.platform == "win32":
+        monkeypatch.setattr(runner, "check_private", lambda path: None)
+    master = PrivateKey.random()
+    chain = Tron(network="nile")
+    chain.get_latest_solid_block_id = lambda: "00" * 32
+    chain.broadcast = Mock(side_effect=TimeoutError)
+    chain.get_solid_transaction_info = lambda tid: dict(id=tid, blockNumber=1)
+    chain.get_account = lambda address: dict(balance=1000)
+    cfg = dict(
+        payer=master.public_key.to_base58check_address(),
+        collector="c",
+        users=2,
+        orders=2,
+        orders_per_user=1,
+        max_order_sun=100,
+        max_total_sun=200,
+        fund_per_wallet_sun=200,
+        max_funding_sun=399,
+    )
+    args = SimpleNamespace(auto_register=True, concurrency=2, fund_wallets=True)
+    with pytest.raises(RuntimeError, match="cap"):
+        runner.validate_parallel(cfg, args)
+    cfg["max_funding_sun"] = 400
+    runner.validate_parallel(cfg, args)
+    state = dict(config=cfg, users=[dict(tenant_id=k) for k in "ab"])
+    old = runner.os.umask(0o077)
+    try:
+        with pytest.raises(TimeoutError):
+            runner.prepare_wallets(tmp_path, state, chain, master)
+        state = json.loads((tmp_path / "state.json").read_text())
+        assert state["users"][0]["fund_txid"] == chain.broadcast.call_args.args[0].txid
+        chain.broadcast.side_effect = lambda tx: dict(result=True, txid=tx.txid)
+        wallets = runner.prepare_wallets(tmp_path, state, chain, master)
+        assert chain.broadcast.call_count == 2 and wallets["a"] != wallets["b"]
+    finally:
+        runner.os.umask(old)
+
+
+def test_sweep_preview_and_resume(tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        monkeypatch.setattr(runner, "check_private", lambda path: None)
+
+    def address():
+        return PrivateKey.random().public_key.to_base58check_address()
+
+    master = address()
+    state = dict(
+        config=dict(concurrency=2, payer=master, collector=address(), users=2, orders=2), users=[], rows=[]
+    )
+    report = dict(expected_orders=2, observed_orders=2, failed_rows=0, rows=[])
+    vault = tmp_path / "wallets"
+    vault.mkdir(mode=0o700)
+    balances = {}
+    for i in range(2):
+        key = PrivateKey.random()
+        addr = key.public_key.to_base58check_address()
+        path = vault / f"{i}.key"
+        runner.save(path, key.hex())
+        path.chmod(0o600)
+        balances[addr] = [2500000, 900000][i]
+        state["users"].append(dict(payer=addr, tenant_id=str(i), funded=True))
+        state["rows"].append(
+            dict(
+                order_id=str(i),
+                tenant_id=str(i),
+                payer_address=addr,
+                status="COMPLETED",
+                paid=True,
+                txid=str(i),
+            )
+        )
+        report["rows"].append(
+            dict(
+                response_order_id=str(i),
+                tenant_id=str(i),
+                payer_address=addr,
+                errors=[],
+                orders=[dict(paid_txid=str(i))],
+            )
+        )
+    runner.save(tmp_path / "report.json", report)
+    chain = Tron(network="nile")
+    chain.get_account = lambda addr: dict(balance=balances[addr])
+    chain.get_latest_solid_block_id = lambda: "00" * 32
+    chain.broadcast = Mock(side_effect=TimeoutError)
+    chain.get_solid_transaction_info = lambda tid: dict(id=tid, blockNumber=123, fee=100)
+
+    def sweep(send=True, destination=master):
+        runner.sweep_wallets(tmp_path, state, chain, destination, 1000000, send)
+
+    sweep(False)
+    assert not (tmp_path / "sweep.json").exists()
+    with pytest.raises(RuntimeError, match="original"):
+        sweep(destination=address())
+    state["rows"][0]["status"] = "ACTIVE"
+    with pytest.raises(RuntimeError, match="Unreconciled"):
+        sweep()
+    state["rows"][0]["status"] = "COMPLETED"
+    chain.broadcast.assert_not_called()
+    with pytest.raises(TimeoutError):
+        sweep()
+    ledger = json.loads((tmp_path / "sweep.json").read_text())
+    assert ledger["wallets"][state["users"][0]["payer"]]["txid"] == chain.broadcast.call_args.args[0].txid
+    sweep()
+    sweep()
+    assert chain.broadcast.call_count == 1
+    ledger = json.loads((tmp_path / "sweep.json").read_text())
+    assert ledger["confirmed_sun"] == 1500000
+    assert ledger["wallets"][state["users"][1]["payer"]]["status"] == "skipped"
