@@ -118,3 +118,24 @@ python -u scripts/serial_rental.py secrets/serial.json runs/test01 --send-nile-t
 ```bash
 python scripts/reconcile_batch.py runs/test01/batch.csv > runs/test01/report.json
 ```
+
+## 5. 查看性能报告
+
+新版脚本在批次结束或 Python 异常退出时生成报告，包含注册、报价、下单、查单、广播和业务阶段耗时。保留同目录的 rental_metrics.py。无需安装监控服务。运行中或旧批次可单独生成快照，例如在仓库根目录执行：
+
+```bash
+python scripts/serial_rental.py --report-only runs/tg01
+```
+
+此命令只读取批次及可选的数据库并更新性能报告，不注册、不下单、不付款，不需要钱包及客户密钥。数据库连接使用 TE_DATABASE_URL，查询 orders 和 audit_events 需要 SELECT 权限。旧版批次缺少客户端采样，只能补算已有事件的业务时间。快照不代表对账通过。
+
+| 文件 | 内容 |
+|---|---|
+| performance.html | 浏览器离线打开，查看样本数、失败数、重试、成功率、均值、最小值、P50/P90/P95/P99 和最大值 |
+| performance.json | 同一组统计、失败原因计数、各订单的业务耗时和缺失数据提示 |
+| latency.csv | 每次调用的 Unix 开始时间、操作、耗时（毫秒）、HTTP 状态或异常类型、尝试序号、可用的订单 ID |
+
+- 延迟分位数按成功样本排序后在 (n−1)×p 处线性插值。4 单的 P99 接近最大值，不能代表稳定的尾延迟。失败尝试纳入成功率分母，退避等待不计入单次请求耗时。重试单独计数。
+- HTTP RPS 为报价、下单和查询的总尝试数除以首次请求开始至末次请求结束的秒数，包含等待租期、轮询间隔和中断时间。串行批次不反映并发吞吐上限。
+- 广播到客户端发现付款包含轮询等待。后台付款耗时从 orders.created_at 到 PAYMENT_CONFIRMED，交付耗时从 PAYMENT_CONFIRMED 到 ACTIVE，完整交付从建单到 ACTIVE，回收延迟从 expires_at 到 COMPLETED。使用数据库记录的事件时间，缺失阶段不填零。
+- 续跑追加客户端样本，业务阶段按订单重新计算。强制终止可能缺失最后一条采样，可用 --report-only 重建报告。对账结果仍以 report.json 为准。

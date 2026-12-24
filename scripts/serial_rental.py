@@ -16,6 +16,11 @@ from tronpy import Tron
 from tronpy.keys import PrivateKey, is_base58check_address
 from tronpy.providers import HTTPProvider
 
+if __package__:
+    from . import rental_metrics as metrics
+else:
+    import rental_metrics as metrics
+
 FIELDS = "tenant_id idempotency_key quote_id receiver payment_mode payer_address".split()
 
 
@@ -43,9 +48,18 @@ def request(client, key, route, token=None, body=None):
     headers = {"X-API-Key": key}
     if token:
         headers["Idempotency-Key"] = token
-    for delay in (2, 5, 15, 0):
+    op = "quote" if route == "quotes" else "create_order" if route == "orders" else "get_order"
+    for attempt, delay in enumerate((2, 5, 15, 0), 1):
         try:
-            r = client.request("POST" if token else "GET", route, headers=headers, json=body)
+            with metrics.measure(op, attempt, route.partition("/")[2]) as info:
+                r = client.request("POST" if token else "GET", route, headers=headers, json=body)
+                info["result"] = r.status_code
+                if r.is_success:
+                    data = r.json()
+                    if op == "create_order":
+                        info["order_id"] = data["order_id"]
+                    if op == "quote":
+                        require(data.get("quote_id"), "Quote missing ID")
         except httpx.TransportError:
             if not delay:
                 raise
@@ -61,7 +75,7 @@ def request(client, key, route, token=None, body=None):
         except (ValueError, AttributeError):
             code = None
         raise RuntimeError(f"{route} HTTP {r.status_code} {code}")
-    return r.json()
+    return data
 
 
 def issue(client, key, cfg, row, checkpoint):
@@ -108,8 +122,10 @@ def pay(chain, wallet, cfg, row, order, spent, checkpoint):
     row.update(txid=tx.txid, payment_id=p["id"], amount=amount)
     checkpoint()
     print("Broadcasting", row["order_id"], tx.txid, amount, "SUN", flush=True)
-    result = chain.broadcast(tx)
-    require(result.get("result") is True and result["txid"] == tx.txid, "Verify broadcast manually")
+    row["broadcast_at"] = time.time()
+    with metrics.measure("broadcast", order_id=row["order_id"]):
+        result = chain.broadcast(tx)
+        require(result.get("result") is True and result["txid"] == tx.txid, "Verify broadcast manually")
 
 
 def matched(row, order):
@@ -147,6 +163,8 @@ def run(folder, state, keys, client, chain, wallet):
         while not matched(row, fetch(row)):
             require(time.monotonic() < deadline, "Payment timeout. Inspect saved txid, do not resend")
             time.sleep(5)
+        if "broadcast_at" in row:
+            row["matched_ms"] = round(1000 * (time.time() - row["broadcast_at"]), 3)
         row["paid"] = True
         checkpoint()
         print("Matched", row["order_id"], flush=True)
@@ -238,7 +256,8 @@ def register_targets(state, path, keys):
         uid = user["user_id"]
         require(1 << 60 <= uid < 1 << 61, "Invalid simulated user")
         if "tenant_id" not in user:
-            binding = repository.register(uid, uid)
+            with metrics.measure("register"):
+                binding = repository.register(uid, uid)
             require(binding["active"] and binding["chat_id"] == uid, "Inactive or unexpected binding")
             user["tenant_id"] = binding["tenant_id"]
             save(path, state)
@@ -261,7 +280,16 @@ def register_targets(state, path, keys):
 
 def main():
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["--report-only"]:
+        parser = argparse.ArgumentParser(description="Rebuild reports without issuing orders or payments")
+        parser.add_argument("--report-only", type=Path, required=True)
+        folder = parser.parse_args().report_only
+        state = json.loads((folder / "state.json").read_text())
+        metrics.publish(folder, state, "snapshot")
+        return
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="Reports only: python scripts/serial_rental.py --report-only FOLDER"
+    )
     parser.add_argument("config", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--send-nile-trx", action="store_true")
@@ -310,23 +338,24 @@ def main():
         else:
             state = simulated_batch(cfg) if args.auto_register else dict(config=cfg, rows=[])
             save(path, state)
-        targets = register_targets(state, path, keys) if args.auto_register else cfg["targets"]
-        if not state["rows"]:
-            rows = []
-            for i in range(cfg["orders"]):
-                tenant, receiver = targets[i % len(targets)]
-                rows.append(
-                    dict(
-                        tenant_id=tenant,
-                        receiver=receiver,
-                        payer_address=cfg["payer"],
-                        payment_mode="auto",
-                        idempotency_key=uuid.uuid4().hex,
+        with metrics.recording(folder, state):
+            targets = register_targets(state, path, keys) if args.auto_register else cfg["targets"]
+            if not state["rows"]:
+                rows = []
+                for i in range(cfg["orders"]):
+                    tenant, receiver = targets[i % len(targets)]
+                    rows.append(
+                        dict(
+                            tenant_id=tenant,
+                            receiver=receiver,
+                            payer_address=cfg["payer"],
+                            payment_mode="auto",
+                            idempotency_key=uuid.uuid4().hex,
+                        )
                     )
-                )
-            state["rows"] = rows
-            save(path, state)
-        run(folder, state, keys, client, chain, wallet)
+                state["rows"] = rows
+                save(path, state)
+            run(folder, state, keys, client, chain, wallet)
 
 
 if __name__ == "__main__":

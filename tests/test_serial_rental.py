@@ -1,6 +1,6 @@
 import json
+import sys
 from datetime import UTC, datetime, timedelta
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -9,9 +9,11 @@ import pytest
 from tronpy import Tron
 from tronpy.keys import PrivateKey
 
-spec = spec_from_file_location("serial_rental", Path(__file__).parents[1] / "scripts/serial_rental.py")
-runner = module_from_spec(spec)
-spec.loader.exec_module(runner)
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+try:
+    import serial_rental as runner
+finally:
+    sys.path.pop(0)
 
 
 @pytest.mark.parametrize("failure", ["timeout", "budget", "collector", "wrong_txid"])
@@ -141,3 +143,61 @@ def test_simulated_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "one", lambda *args: None)
     with pytest.raises(RuntimeError, match="active test binding"):
         runner.register_targets(json.loads(path.read_text()), path, {})
+
+
+def test_metrics_retry_and_resume(tmp_path, monkeypatch):
+    metrics = runner.metrics
+    state = {"config": {"orders": 1}, "rows": []}
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    replies = iter([503, 200])
+    with httpx.Client(
+        base_url="https://test/",
+        transport=httpx.MockTransport(lambda req: httpx.Response(next(replies), json={"quote_id": "q"})),
+    ) as client:
+        with pytest.raises(TimeoutError), metrics.recording(tmp_path, state):
+            runner.request(client, "private-test-key", "quotes", "token", {})
+            with metrics.measure("broadcast"):
+                raise TimeoutError
+    assert json.loads((tmp_path / "performance.json").read_text(encoding="utf8"))["outcome"] == "interrupted"
+    with metrics.recording(tmp_path, state):
+        with metrics.measure("register"):
+            pass
+    report = json.loads((tmp_path / "performance.json").read_text(encoding="utf8"))
+    assert report["http_attempts"] == 2
+    q = report["metrics_ms"]["quote"]
+    assert (q["samples"], q["failed"], q["success_pct"], q["retries"]) == (1, 1, 50, 1)
+    assert q["errors"] == {"503": 1}
+    assert report["metrics_ms"]["broadcast"]["errors"] == {"TimeoutError": 1}
+    assert report["metrics_ms"]["get_order"]["p95"] is None
+    assert "private-test-key" not in (tmp_path / "latency.csv").read_text()
+    assert "P99" in (tmp_path / "performance.html").read_text(encoding="utf8")
+    assert metrics.stats(range(101))["p99"] == 99
+    assert metrics.stats([10, 20])["p95"] == 19.5
+
+
+def test_historical_report(tmp_path, monkeypatch):
+    metrics = runner.metrics
+    t = datetime.now(UTC)
+    monkeypatch.setenv("TE_DATABASE_URL", "test")
+    monkeypatch.setattr(
+        metrics,
+        "events",
+        lambda ids: [
+            (
+                ids[0],
+                t,
+                t + timedelta(seconds=3615),
+                t + timedelta(seconds=10),
+                t + timedelta(seconds=16),
+                t + timedelta(seconds=3618),
+            )
+        ],
+    )
+    state = {"config": {"orders": 1}, "rows": [dict(order_id="o", paid=True, status="COMPLETED")]}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    monkeypatch.setattr(sys, "argv", ["serial_rental.py", "--report-only", str(tmp_path)])
+    runner.main()
+    report = json.loads((tmp_path / "performance.json").read_text(encoding="utf8"))
+    assert report["orders_ms"]["o"] == dict(payment=10000, delegation=6000, delivery=16000, reclaim=3000)
+    assert report["http_rps"] is None
+    assert not (tmp_path / "latency.csv").exists()
