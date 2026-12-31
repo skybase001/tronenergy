@@ -11,7 +11,7 @@ from tronpy.keys import PrivateKey
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 try:
-    import serial_rental as runner
+    import rental_load_test as runner
 finally:
     sys.path.pop(0)
 
@@ -195,7 +195,7 @@ def test_historical_report(tmp_path, monkeypatch):
     )
     state = {"config": {"orders": 1}, "rows": [dict(order_id="o", paid=True, status="COMPLETED")]}
     (tmp_path / "state.json").write_text(json.dumps(state))
-    monkeypatch.setattr(sys, "argv", ["serial_rental.py", "--report-only", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["rental_load_test.py", "--report-only", str(tmp_path)])
     runner.main()
     report = json.loads((tmp_path / "performance.json").read_text(encoding="utf8"))
     assert report["orders_ms"]["o"] == dict(payment=10000, delegation=6000, delivery=16000, reclaim=3000)

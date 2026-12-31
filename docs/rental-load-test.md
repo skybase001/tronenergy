@@ -26,14 +26,14 @@
 先试 2 人各 2 单。预检不注册、不写库、不付款，也不验证数据库连接。第二条命令会写入用户并实际支付 Nile TRX。
 
 ```bash
-python scripts/serial_rental.py secrets/auto.json runs/tg01 --auto-register --users 2 --orders-per-user 2
-python -u scripts/serial_rental.py secrets/auto.json runs/tg01 --auto-register --users 2 --orders-per-user 2 --send-nile-trx
+python scripts/rental_load_test.py secrets/auto.json runs/tg01 --auto-register --users 2 --orders-per-user 2
+python -u scripts/rental_load_test.py secrets/auto.json runs/tg01 --auto-register --users 2 --orders-per-user 2 --send-nile-trx
 ```
 
 扩大到 200 人时，另存 secrets/auto400.json 并重新核定整批预算。上例总额仅 120 TRX，超预算会停止。每轮依次为每人下一单，两轮共 400 单。
 
 ```bash
-python -u scripts/serial_rental.py secrets/auto400.json runs/tg400 --auto-register --users 200 --orders-per-user 2 --send-nile-trx
+python -u scripts/rental_load_test.py secrets/auto400.json runs/tg400 --auto-register --users 200 --orders-per-user 2 --send-nile-trx
 ```
 
 中断后在原执行命令末尾追加 `--resume`，保留原目录、同一数据库和人数参数。每个新批次使用独立模拟 Bot ID 和随机用户 ID。state.json 记录绑定关系，API Key 由服务端注册逻辑写入测试库，脚本只在内存中使用。绑定被撤销时停止。测试结束后保留测试库记录供对账，不自动清理。结果与异常处理见第 4 节。
@@ -89,7 +89,7 @@ base_url 不带 /v1。远程服务使用 HTTPS 或本地 SSH 隧道。脚本固�
 ## 3. 预检和执行
 
 ```bash
-python scripts/serial_rental.py secrets/serial.json runs/test01
+python scripts/rental_load_test.py secrets/serial.json runs/test01
 ```
 
 默认只检查本地配置、钱包地址和 Nile 创世区块，不验证 API 权限、余额、库存或数据库。需要自动对账时，运行前通过受保护的环境配置设置 TE_DATABASE_URL，指向本批业务库的只读连接。Compose 默认未向宿主机开放数据库。
@@ -97,7 +97,7 @@ python scripts/serial_rental.py secrets/serial.json runs/test01
 确认地址、金额上限和订单数后执行。以下命令会实际转出 Nile TRX，目录必须尚不存在。
 
 ```bash
-python -u scripts/serial_rental.py secrets/serial.json runs/test01 --send-nile-trx
+python -u scripts/rental_load_test.py secrets/serial.json runs/test01 --send-nile-trx
 ```
 
 建议在 tmux 会话中执行。每次看到 Matched 表示付款已匹配。全部付款后显示订单状态变化，每轮查询后等待 30 秒。最后一笔付款后最多等待一个租期加一小时。程序退出不会停止后台回收。保持服务及签名广播运行至全部回收确认。
@@ -107,7 +107,7 @@ python -u scripts/serial_rental.py secrets/serial.json runs/test01 --send-nile-t
 保留 runs/test01/state.json，内含每单幂等键、报价、订单、交易 ID 和金额。不要编辑、删除或用旧备份覆盖。重新登录后恢复环境变量，用相同配置和目录续跑。
 
 ```bash
-python -u scripts/serial_rental.py secrets/serial.json runs/test01 --send-nile-trx --resume
+python -u scripts/rental_load_test.py secrets/serial.json runs/test01 --send-nile-trx --resume
 ```
 
 - API 超时或限流会有限重试。广播前先落盘 txid，恢复时已有 txid 的订单只查状态，不重新签名。若广播异常或等待付款超过 15 分钟，按 txid 查 Nile 和后台扫描记录。若在落盘后广播前中断，交易可能从未发出。核实交易和付款单最终状态后再决定是否另开批次，切勿直接重付。
@@ -124,7 +124,7 @@ python scripts/reconcile_batch.py runs/test01/batch.csv > runs/test01/report.jso
 新版脚本在批次结束或 Python 异常退出时生成报告，包含注册、报价、下单、查单、广播和业务阶段耗时。保留同目录的 rental_metrics.py。无需安装监控服务。运行中或旧批次可单独生成快照，例如在仓库根目录执行：
 
 ```bash
-python scripts/serial_rental.py --report-only runs/tg01
+python scripts/rental_load_test.py --report-only runs/tg01
 ```
 
 此命令只读取批次及可选的数据库并更新性能报告，不注册、不下单、不付款，不需要钱包及客户密钥。数据库连接使用 TE_DATABASE_URL，查询 orders 和 audit_events 需要 SELECT 权限。旧版批次缺少客户端采样，只能补算已有事件的业务时间。快照不代表对账通过。
@@ -160,14 +160,14 @@ python scripts/serial_rental.py --report-only runs/tg01
 先运行预检，不创建钱包或转账。确认测试环境和金额后，再执行第二条命令做两人小批量验证（按示例实际分发 70 测试 TRX）。
 
 ```bash
-python scripts/serial_rental.py secrets/parallel.json runs/p02 --auto-register --users 2 --orders-per-user 1 --concurrency 2 --fund-wallets
-python -u scripts/serial_rental.py secrets/parallel.json runs/p02 --auto-register --users 2 --orders-per-user 1 --concurrency 2 --fund-wallets --send-nile-trx
+python scripts/rental_load_test.py secrets/parallel.json runs/p02 --auto-register --users 2 --orders-per-user 1 --concurrency 2 --fund-wallets
+python -u scripts/rental_load_test.py secrets/parallel.json runs/p02 --auto-register --users 2 --orders-per-user 1 --concurrency 2 --fund-wallets --send-nile-trx
 ```
 
 100 人各 1 单的执行命令如下。此命令实际分发并支付 Nile TRX。
 
 ```bash
-python -u scripts/serial_rental.py secrets/parallel.json runs/p100 \
+python -u scripts/rental_load_test.py secrets/parallel.json runs/p100 \
   --auto-register --users 100 --orders-per-user 1 \
   --concurrency 100 --fund-wallets --send-nile-trx
 ```
@@ -182,7 +182,7 @@ python -u scripts/serial_rental.py secrets/parallel.json runs/p100 \
 新批次在第 6 节执行命令末尾加上 `--sweep-wallets`。续跑也需保留此参数。脚本在全批 COMPLETED、数据库对账通过、性能报告生成后才开始归集。只支持独立钱包并发模式。以下命令实际分发、付款、归集：
 
 ```bash
-python -u scripts/serial_rental.py secrets/parallel.json runs/p02-return \
+python -u scripts/rental_load_test.py secrets/parallel.json runs/p02-return \
   --auto-register --users 2 --orders-per-user 1 --concurrency 2 \
   --fund-wallets --send-nile-trx --sweep-wallets --sweep-reserve-sun 1000000
 ```
@@ -195,13 +195,13 @@ python -u scripts/serial_rental.py secrets/parallel.json runs/p02-return \
 
 ```bash
 MASTER='替换成原主钱包地址'
-python scripts/serial_rental.py --sweep-only runs/p100 --return-to "$MASTER"
+python scripts/rental_load_test.py --sweep-only runs/p100 --return-to "$MASTER"
 ```
 
 核对目标和金额后执行下列命令。自定义预留额时，预览、执行和恢复均应传入相同的 --sweep-reserve-sun。
 
 ```bash
-python scripts/serial_rental.py --sweep-only runs/p100 --return-to "$MASTER" --send-nile-trx
+python scripts/rental_load_test.py --sweep-only runs/p100 --return-to "$MASTER" --send-nile-trx
 ```
 
 sweep.json 记录目标、预留额、逐钱包余额、转出额、交易 ID、固化状态、费用和 confirmed_sun 合计。广播之前先写入 pending。中断后重复上面的独立执行命令，已记录的交易只查固化回执，不重新签名。confirmed、skipped 和 failed 均不再发起转账。若 pending 超时或 failed，请按 txid 核查链上结果，尤其注意写入后、广播前中断可能导致交易从未发出。不要删除或回滚归集记录，不要在多个副本上执行。确认全部资金去向前保留钱包私钥。

@@ -1,4 +1,4 @@
-"""Serial or parallel Nile TRX rentals. See docs/serial-rental.md."""
+"""Serial or parallel Nile TRX rentals. See docs/rental-load-test.md."""
 
 import argparse
 import csv
@@ -615,7 +615,7 @@ def main():
         metrics.publish(folder, state, "snapshot")
         return
     parser = argparse.ArgumentParser(
-        description=__doc__, epilog="Reports only: python scripts/serial_rental.py --report-only FOLDER"
+        description=__doc__, epilog="Reports only: python scripts/rental_load_test.py --report-only FOLDER"
     )
     parser.add_argument("config", type=Path)
     parser.add_argument("folder", type=Path)
