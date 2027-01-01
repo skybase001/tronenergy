@@ -1,5 +1,6 @@
 """Tenergy market prices and live estimates used to price local quotes."""
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -100,20 +101,56 @@ def fetch_prices(network):
     return result
 
 
+def log_pricing_failure(stage, reason, network, resource, units, duration_seconds, *,
+                        response=None, valid_until=None, error=None):
+    fields = {
+        "error_code": "PRICING_UNAVAILABLE",
+        "pricing_stage": stage,
+        "error_reason": reason,
+        "network": network,
+        "resource_type": resource,
+        "target_units": units,
+        "duration_seconds": duration_seconds,
+    }
+    if response is not None:
+        fields["upstream_status_code"] = response.status_code
+    if valid_until is not None:
+        fields["price_ttl_seconds"] = round((valid_until - datetime.now(timezone.utc)).total_seconds(), 3)
+    if error is not None:
+        fields["error_type"] = type(error).__name__
+    logging.getLogger("rental-service").warning("tenergy_quote_failed", extra=fields)
+
+
 def fetch_quote(network, resource, units, duration_seconds):
     """Fetch an exact total including upstream fees; never use a local fallback."""
+    stage = "network"
+    reason = "unsupported_network"
+    response = valid_until = None
+
+    def report(error=None):
+        log_pricing_failure(stage, reason, network, resource, units, duration_seconds,
+                            response=response, valid_until=valid_until, error=error)
+
     if network not in HOSTS:
+        report()
         raise Error("PRICING_UNAVAILABLE", "Tenergy pricing unavailable for this network", 503)
     resource = resource.lower()
     try:
+        stage, reason = "/prices", "request_failed"
         with httpx.Client(base_url=HOSTS[network], timeout=5, follow_redirects=False) as client:
             response = client.get("/prices")
             response.raise_for_status()
+            reason = "invalid_price_payload"
             table = response.json()
             valid_until = timestamp(table["valid_until"])
-            if table["network"] != network or valid_until <= datetime.now(timezone.utc):
+            if table["network"] != network:
+                reason = "network_mismatch"
+                raise ValueError(reason)
+            if valid_until <= datetime.now(timezone.utc):
+                reason = "price_expired"
                 raise ValueError("invalid price snapshot")
             timestamp(table["as_of"])
+            stage, reason = "package_match", "invalid_price_item"
             selected = None
             for row in table["items"]:
                 tier = row["tier"]
@@ -124,22 +161,33 @@ def fetch_quote(network, resource, units, duration_seconds):
                     selected = tier
                     break
             if selected is None:
+                reason = "no_matching_package"
+                report()
                 raise Error("PRICING_UNAVAILABLE", "Tenergy has no available price for this package", 503)
+            stage, reason = "/estimate", "request_failed"
+            response = None
             response = client.get(
                 "/estimate", params={"resource": resource, "amount": units, "tier": selected}
             )
             response.raise_for_status()
+            reason = "invalid_estimate_payload"
             data = response.json()
             if data["resource"] != resource or data["tier"] != selected or data["amount"] != units:
-                raise ValueError("estimate mismatch")
+                reason = "estimate_mismatch"
+                raise ValueError(reason)
             timestamp(data["as_of"])
             total = amount(data["total_amount_sun"])
-            if total <= 0 or valid_until <= datetime.now(timezone.utc):
+            if total <= 0:
+                reason = "invalid_total"
+                raise ValueError(reason)
+            if valid_until <= datetime.now(timezone.utc):
+                reason = "price_expired"
                 raise ValueError("invalid or expired estimate")
             return {
                 "price_sun": total,
                 "price_version": f"tenergy:{selected}:{data['as_of']}",
                 "valid_until": valid_until,
             }
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        report(exc)
         raise Error("PRICING_UNAVAILABLE", "Tenergy live pricing unavailable", 503, True) from None

@@ -155,7 +155,7 @@ def test_live_quote_matches_duration(upstream, duration):
 
 
 @pytest.mark.parametrize("case", ["expired", "network", "unavailable", "limit", "duration", "http"])
-def test_live_quote_fails_closed(upstream, case):
+def test_live_quote_fails_closed(upstream, case, caplog):
     from tronenergy_domain.models import Error
 
     table, calls, failures = upstream
@@ -174,3 +174,11 @@ def test_live_quote_fails_closed(upstream, case):
     with pytest.raises(Error) as exc:
         tenergy.fetch_quote("nile", "ENERGY", 65000, 3600)
     assert exc.value.code == "PRICING_UNAVAILABLE"
+    record, = [r for r in caplog.records if r.msg == "tenergy_quote_failed"]
+    stage, reason = {
+        "expired": ("/prices", "price_expired"),
+        "network": ("/prices", "network_mismatch"),
+        "http": ("/estimate", "request_failed"),
+    }.get(case, ("package_match", "no_matching_package"))
+    assert (record.pricing_stage, record.error_reason) == (stage, reason)
+    assert record.upstream_status_code == (429 if case == "http" else 200)

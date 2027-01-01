@@ -19,7 +19,7 @@ from tronenergy_domain.web import app, internal
 from tronenergy_storage.db import audit, one, transaction
 
 from tronenergy_rental.service import apply_result, approve, cancel, create_order, idem, identifier
-from tronenergy_rental.tenergy import fetch_quote
+from tronenergy_rental.tenergy import fetch_quote, log_pricing_failure
 
 app = app("rental-worker")
 app.router.dependencies.append(Depends(internal))
@@ -70,6 +70,8 @@ def quote(data: QuoteInput, user=Depends(identity), idempotency_key: str = Heade
             price = market["price_sun"]
             expires = min(now() + timedelta(seconds=cfg.quote_ttl_seconds), market["valid_until"])
             if expires <= now():
+                log_pricing_failure("quote_write", "quote_expired", cfg.network, data.resource_type,
+                                    data.target_units, data.duration_seconds, valid_until=market["valid_until"])
                 raise Error("PRICING_UNAVAILABLE", "Tenergy price expired; request a new quote", 503, True)
             conn.execute(
                 """INSERT INTO quotes(id,tenant_id,resource_type,target_units,stake_sun,
