@@ -70,8 +70,18 @@ def scan_batch():
             "SELECT * FROM payment_scan_cursors WHERE network=%s AND receiver_address=%s",
             (cfg.network, cfg.payment_receiver_address),
         )
+    head_started = time.perf_counter()
     head = node.call("getnowblock", solid=True)["block_header"]["raw_data"]["number"]
     height = cursor["next_block"]
+    log.info(
+        "payment_scan_head",
+        extra={
+            "solid_head": head,
+            "next_block": height,
+            "scan_lag_blocks": head - (height - 1),
+            "duration_ms": round((time.perf_counter() - head_started) * 1000, 2),
+        },
+    )
     if height > head:
         return False
     stop = min(head + 1, height + cfg.payment_scan_batch_size)
@@ -107,6 +117,7 @@ def scan_batch():
 
 def commit_block(cfg, height, block):
     """Commit one block atomically. No network I/O while holding database locks."""
+    started = time.perf_counter()
     raw = block["block_header"]["raw_data"]
     if raw.get("number", 0) != height or not block.get("blockID"):
         raise Error("PAYMENT_BLOCK_MISMATCH", "unexpected block response", 503)
@@ -133,7 +144,10 @@ def commit_block(cfg, height, block):
             WHERE network=%s AND receiver_address=%s""",
             (height + 1, block["blockID"], block_time, cfg.network, cfg.payment_receiver_address),
         )
-    log.info("payment_block_scanned", extra={"block_number": height})
+    log.info(
+        "payment_block_scanned",
+        extra={"block_number": height, "duration_ms": round((time.perf_counter() - started) * 1000, 2)},
+    )
     return True
 
 
@@ -180,12 +194,21 @@ def main():
                     "payment_scan_retry",
                     extra={"error_code": getattr(exc, "code", "INTERNAL"), "error_type": type(exc).__name__},
                 )
+            started = time.perf_counter()
             try:
-                fulfill_one()
+                if fulfill_one():
+                    log.info(
+                        "payment_fulfillment_attempt",
+                        extra={"duration_ms": round((time.perf_counter() - started) * 1000, 2)},
+                    )
             except Exception as exc:
                 log.warning(
                     "payment_fulfillment_retry",
-                    extra={"error_code": getattr(exc, "code", "INTERNAL"), "error_type": type(exc).__name__},
+                    extra={
+                        "error_code": getattr(exc, "code", "INTERNAL"),
+                        "error_type": type(exc).__name__,
+                        "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    },
                 )
             time.sleep(0.1 if scanned else cfg.payment_poll_seconds)
     finally:

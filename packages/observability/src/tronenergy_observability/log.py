@@ -41,6 +41,9 @@ class JsonFormatter(logging.Formatter):
             "update_id",
             "status_code",
             "block_number",
+            "solid_head",
+            "next_block",
+            "scan_lag_blocks",
             "state",
         ):
             if hasattr(record, key):
