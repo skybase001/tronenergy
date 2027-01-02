@@ -182,3 +182,14 @@ def test_live_quote_fails_closed(upstream, case, caplog):
     }.get(case, ("package_match", "no_matching_package"))
     assert (record.pricing_stage, record.error_reason) == (stage, reason)
     assert record.upstream_status_code == (429 if case == "http" else 200)
+
+
+@pytest.mark.parametrize("steps,expected", [([], 1300000), ([{"min_amount": 65000, "price_sun_per_unit": 19}], 1235000)])
+def test_five_minute_energy_uses_price_table_for_menu_and_quote(upstream, steps, expected):
+    table, calls, _ = upstream
+    table["items"][0].update(tier="5m", available=False, price_sun_per_unit=20, volume_tiers=steps)
+    quote = tenergy.fetch_quote("nile", "ENERGY", 65000, 300)
+    assert quote["price_sun"] == expected
+    assert quote["price_version"] == f"tenergy:prices:5m:{table['as_of']}"
+    assert tenergy.fetch_prices("nile")["tiers"]["5m"]["totals"][65000] == expected
+    assert [req.url.path for req in calls] == ["/v1/prices", "/v1/prices"]

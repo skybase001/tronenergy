@@ -3,7 +3,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 import httpx
 from tronenergy_domain.models import Error
@@ -24,6 +24,26 @@ def amount(value):
     if type(value) is not int or value < 0:
         raise ValueError("invalid SUN amount")
     return value
+
+
+def five_minute_energy_total(row, units):
+    rate = row["price_sun_per_unit"]
+    steps = row.get("volume_tiers", [])
+    if not isinstance(steps, list):
+        raise ValueError("invalid volume tiers")
+    threshold = -1
+    for step in steps:
+        minimum = step["min_amount"]
+        if type(minimum) is not int or minimum < 0:
+            raise ValueError("invalid tier threshold")
+        if threshold < minimum <= units:
+            threshold, rate = minimum, step["price_sun_per_unit"]
+    if type(rate) not in (int, float):
+        raise ValueError("invalid unit price")
+    rate = Decimal(str(rate))
+    if not rate.is_finite() or rate <= 0:
+        raise ValueError("invalid unit price")
+    return int((rate * units).to_integral_value(rounding=ROUND_CEILING))
 
 
 def fetch_prices(network):
@@ -51,7 +71,8 @@ def fetch_prices(network):
             for row in table["items"]:
                 tier, resource = row["tier"], row["resource"]
                 prices = tiers.setdefault(tier, empty_tier())
-                if resource in ("energy", "bandwidth") and row.get("available") is True:
+                local_price = resource == "energy" and tier == "5m"
+                if resource in ("energy", "bandwidth") and (local_price or row.get("available") is True):
                     raw = row["price_sun_per_unit"]
                     if type(raw) not in (int, float):
                         raise ValueError("invalid unit price")
@@ -66,6 +87,11 @@ def fetch_prices(network):
                             step["min_amount"] for step in row.get("price_steps", [])
                         )})
                     else:
+                        continue
+                    if local_price:
+                        for units in quantities:
+                            if row["min_amount"] <= units <= row["max_amount"]:
+                                prices["totals"][units] = five_minute_energy_total(row, units)
                         continue
                     jobs.extend(
                         (tier, resource, units) for units in quantities
@@ -122,7 +148,7 @@ def log_pricing_failure(stage, reason, network, resource, units, duration_second
 
 
 def fetch_quote(network, resource, units, duration_seconds):
-    """Fetch an exact total including upstream fees; never use a local fallback."""
+    """Use published rates for five-minute energy and upstream estimates for other packages."""
     stage = "network"
     reason = "unsupported_network"
     response = valid_until = None
@@ -151,12 +177,13 @@ def fetch_quote(network, resource, units, duration_seconds):
                 raise ValueError("invalid price snapshot")
             timestamp(table["as_of"])
             stage, reason = "package_match", "invalid_price_item"
+            local_price = resource == "energy" and duration_seconds == 300
             selected = None
             for row in table["items"]:
                 tier = row["tier"]
                 scale = {"m": 60, "h": 3600, "d": 86400}.get(tier[-1:])
                 if (scale and tier[:-1].isdigit() and int(tier[:-1]) * scale == duration_seconds
-                        and row["resource"] == resource and row.get("available") is True
+                        and row["resource"] == resource and (local_price or row.get("available") is True)
                         and row["min_amount"] <= units <= row["max_amount"]):
                     selected = tier
                     break
@@ -164,6 +191,13 @@ def fetch_quote(network, resource, units, duration_seconds):
                 reason = "no_matching_package"
                 report()
                 raise Error("PRICING_UNAVAILABLE", "Tenergy has no available price for this package", 503)
+            if local_price:
+                stage, reason = "/prices", "invalid_price_rate"
+                return {
+                    "price_sun": five_minute_energy_total(row, units),
+                    "price_version": f"tenergy:prices:{selected}:{table['as_of']}",
+                    "valid_until": valid_until,
+                }
             stage, reason = "/estimate", "request_failed"
             response = None
             response = client.get(
