@@ -73,6 +73,46 @@ class RPC:
         )
         return int(data.get("max_size", 0))
 
+    def capacity_snapshot(self, address, resource, pending):
+        """Identify HELD delegations already consumed in the sampled full-node state."""
+        if pending:
+            head = self.call("getnowblock")
+            for _ in range(2):
+                height = head["block_header"]["raw_data"]["number"]
+                blocks = {height: head}
+                reflected = []
+                for operation in pending:
+                    txid = operation["txid"]
+                    receipt = self.call("gettransactioninfobyid", {"value": txid})
+                    number = receipt.get("blockNumber")
+                    if (
+                        receipt.get("id") != txid
+                        or receipt.get("result") == "FAILED"
+                        or type(number) is not int
+                        or not 0 <= number <= height
+                    ):
+                        continue
+                    if number not in blocks:
+                        blocks[number] = self.call("getblockbynum", {"num": number})
+                    block = blocks[number]
+                    if block.get("block_header", {}).get("raw_data", {}).get("number") != number:
+                        continue
+                    if any(
+                        tx.get("txID") == txid
+                        and len(tx.get("ret", [])) == 1
+                        and tx["ret"][0].get("contractRet") == "SUCCESS"
+                        for tx in block.get("transactions", [])
+                    ):
+                        reflected.append(operation["order_id"])
+                amount = self.capacity(address, resource)
+                end = self.call("getnowblock")
+                if head.get("blockID") and head["blockID"] == end.get("blockID"):
+                    return amount, height, reflected
+                head = end
+        amount = self.capacity(address, resource)
+        height = self.call("getnowblock")["block_header"]["raw_data"]["number"]
+        return amount, height, []
+
     def delegated(self, owner, receiver, resource, solid=True):
         data = self.call(
             "getdelegatedresourcev2",

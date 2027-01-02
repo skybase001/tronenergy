@@ -561,3 +561,37 @@ def test_latest_payment_reorg_and_reinclusion(setup, monkeypatch):
     with transaction() as conn:
         assert one(conn, "SELECT finality FROM payment_transfers")["finality"] == "SOLID"
         assert one(conn, "SELECT status FROM payment_intents")["status"] == "PAID"
+
+
+def test_reflected_held_delegation_frees_one_slot_only(setup):
+    from tronpy.keys import to_base58check_address
+
+    # Four units of capacity initially; the node now reports three because
+    # order 1 was mined, while all three existing reservations are still HELD.
+    with transaction() as conn:
+        conn.execute("""INSERT INTO quotes SELECT 'q'||i,'t'||i,resource_type,target_units,stake_sun,
+            duration_seconds,price_sun,price_version,expires_at,created_at
+            FROM quotes CROSS JOIN generate_series(1,5) i WHERE id='q'""")
+
+    def reserve(i, snaps):
+        data = OrderInput(
+            quote_id=f"q{i}", receiver_address=RECEIVER, payer_address=to_base58check_address(f"41{i:040x}")
+        )
+        with transaction() as conn:
+            return payments.create_payment_order(conn, f"t{i}", data, snaps)
+
+    initial = snapshots(8_000_000)
+    first, _, _ = [reserve(i, initial) for i in range(1, 4)]
+    snaps = snapshots(6_000_000)
+    with pytest.raises(Error, match="available capacity"):
+        reserve(4, snaps)
+    snaps[0]["reflected_order_ids"] = [first["order_id"]]
+    fourth = reserve(4, snaps)
+    with pytest.raises(Error, match="available capacity"):
+        reserve(5, snaps)
+    record(transfer(fourth["payment"], payer_address=fourth["payment"]["payer_address"]))
+    with transaction() as conn:
+        payments.fulfill_payment(conn, fourth["order_id"], snaps)
+        assert (
+            one(conn, "SELECT status FROM orders WHERE id=%s", (fourth["order_id"],))["status"] == "RESERVED"
+        )

@@ -85,11 +85,11 @@ def events(ids):
         return conn.execute(
             """
             SELECT o.id,o.created_at,o.expires_at,
-                   min(a.occurred_at) FILTER (WHERE a.action='PAYMENT_CONFIRMED'),
+                   min(a.occurred_at) FILTER (WHERE a.action IN ('PAYMENT_INCLUDED','PAYMENT_CONFIRMED')),
                    min(a.occurred_at) FILTER (WHERE a.action='ACTIVE'),
                    min(a.occurred_at) FILTER (WHERE a.action='COMPLETED')
             FROM orders o LEFT JOIN audit_events a ON a.target=o.id
-              AND a.action IN ('PAYMENT_CONFIRMED','ACTIVE','COMPLETED')
+              AND a.action IN ('PAYMENT_INCLUDED','PAYMENT_CONFIRMED','ACTIVE','COMPLETED')
             WHERE o.id=ANY(%s::text[]) GROUP BY o.id""",
             (ids,),
         ).fetchall()

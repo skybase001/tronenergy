@@ -7,7 +7,15 @@ from tronenergy_domain.config import settings
 from tronenergy_domain.models import Approval, Error, now
 from tronenergy_storage.db import audit, one
 
-from .service import approve, create_order, identifier, order_for, snapshot_version_matches, transition
+from .service import (
+    approve,
+    create_order,
+    identifier,
+    order_for,
+    snapshot_version_matches,
+    transition,
+    unreflected_held,
+)
 
 # Issuance and scanning serialize their short DB transactions, never RPC calls.
 PAYMENT_LOCK = 875211
@@ -245,11 +253,7 @@ def fulfill_payment(conn, oid, snapshots):
         or (now() - snap["observed_at"]).total_seconds() > settings().snapshot_ttl_seconds
     ):
         raise Error("STALE_CAPACITY", "refresh capacity before fulfillment", 503, True)
-    held = one(
-        conn,
-        "SELECT COALESCE(sum(stake_sun),0) AS n FROM reservations WHERE pool_id=%s AND resource_type=%s AND status='HELD'",
-        (pool["id"], order["resource_type"]),
-    )["n"]
+    held = unreflected_held(conn, snap, order["resource_type"])
     own = one(conn, "SELECT * FROM reservations WHERE order_id=%s", (oid,))
     if not own or own["status"] != "HELD" or snap["max_delegatable_sun"] < held:
         review_order(conn, order, payment, "CAPACITY_CHANGED")

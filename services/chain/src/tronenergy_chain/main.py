@@ -66,14 +66,21 @@ def capacity(resource: str):
         pools = conn.execute("SELECT * FROM pools WHERE NOT paused ORDER BY id").fetchall()
     result = []
     for pool in pools:
-        amount = rpc().capacity(pool["address"], resource)
-        block = rpc().call("getnowblock")["block_header"]["raw_data"]["number"]
+        with transaction() as conn:
+            pending = conn.execute(
+                """SELECT r.order_id,c.txid FROM reservations r
+                JOIN chain_operations c ON c.order_id=r.order_id AND c.action='DELEGATE'
+                WHERE r.pool_id=%s AND r.resource_type=%s AND r.status='HELD' AND c.txid IS NOT NULL""",
+                (pool["id"], resource),
+            ).fetchall()
+        amount, block, reflected = rpc().capacity_snapshot(pool["address"], resource, pending)
         result.append(
             {
                 "pool_id": pool["id"],
                 "version": pool["version"],
                 "capacity_version": pool["capacity_version"],
                 "max_delegatable_sun": amount,
+                "reflected_order_ids": reflected,
                 "block_number": block,
                 "observed_at": now().isoformat(),
             }

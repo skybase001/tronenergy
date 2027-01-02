@@ -102,6 +102,17 @@ def snapshot_version_matches(pool, snap):
     return pool[field] == snap[field]
 
 
+def unreflected_held(conn, snap, resource):
+    """Call under the pool lock so reservations created after the snapshot also count."""
+    return one(
+        conn,
+        """SELECT COALESCE(sum(stake_sun),0) AS value FROM reservations
+        WHERE pool_id=%s AND resource_type=%s AND status='HELD'
+        AND NOT (order_id=ANY(%s::text[]))""",
+        (snap["pool_id"], resource, snap.get("reflected_order_ids", [])),
+    )["value"]
+
+
 def approve(conn, oid, actor, data, snapshots, *, reserve_only=False):
     order = order_for(conn, oid)
     if order["status"] != "PENDING_APPROVAL":
@@ -128,13 +139,7 @@ def approve(conn, oid, actor, data, snapshots, *, reserve_only=False):
         elif (now() - snap["observed_at"]).total_seconds() > settings().snapshot_ttl_seconds:
             reason = "CAPACITY_SNAPSHOT_EXPIRED"
         else:
-            # COMMITTED is already reflected on chain. Keep uncertain delegations HELD.
-            held = one(
-                conn,
-                """SELECT COALESCE(sum(stake_sun),0) AS value FROM reservations
-                    WHERE pool_id=%s AND resource_type=%s AND status='HELD'""",
-                (pool["id"], order["resource_type"]),
-            )["value"]
+            held = unreflected_held(conn, snap, order["resource_type"])
             if snap["max_delegatable_sun"] - held < order["stake_sun"]:
                 reason = "INSUFFICIENT_CAPACITY"
         if reason:
