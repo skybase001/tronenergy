@@ -105,5 +105,6 @@ def pending():
         return conn.execute("""SELECT c.id,c.order_id,c.action FROM chain_operations c
                                JOIN orders o ON o.id=c.order_id WHERE
                                (c.action='DELEGATE' AND o.delivered_at IS NULL AND o.status IN ('RESERVED','DELEGATING','RECONCILING'))
+                               OR (c.action='DELEGATE' AND o.delegation_provisional AND o.status IN ('ACTIVE','RECONCILING'))
                                OR (c.action='RECLAIM' AND o.status IN ('RECLAIMING','RECONCILING'))
                                ORDER BY COALESCE(c.observed_at,c.created_at) LIMIT 100""").fetchall()

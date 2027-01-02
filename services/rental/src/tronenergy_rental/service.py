@@ -224,7 +224,9 @@ def apply_result(oid, action, result):
         order = order_for(conn, oid)
         if order["status"] in ("COMPLETED", "FAILED"):
             return
-        if result["status"] == "CONFIRMED":
+        if result["status"] == "CONFIRMED" or (action == "DELEGATE" and result["status"] == "INCLUDED"):
+            if result["status"] == "INCLUDED" and order["status"] not in ("RESERVED", "DELEGATING"):
+                return
             if action == "DELEGATE" and order["delivered_at"] is None:
                 delivered = result["block_timestamp"] / 1000
                 from datetime import datetime, timezone
@@ -232,10 +234,25 @@ def apply_result(oid, action, result):
                 start = datetime.fromtimestamp(delivered, timezone.utc)
                 conn.execute("UPDATE reservations SET status='COMMITTED' WHERE order_id=%s", (oid,))
                 conn.execute(
-                    "UPDATE orders SET delivered_at=%s,expires_at=%s WHERE id=%s",
-                    (start, start + timedelta(seconds=order["duration_seconds"]), oid),
+                    "UPDATE orders SET delivered_at=%s,expires_at=%s,delegation_provisional=%s WHERE id=%s",
+                    (
+                        start,
+                        start + timedelta(seconds=order["duration_seconds"]),
+                        result["status"] == "INCLUDED",
+                        oid,
+                    ),
                 )
                 transition(conn, order, "ACTIVE", "observer", {"txid": result["txid"]})
+            elif action == "DELEGATE" and result["status"] == "CONFIRMED" and order["delegation_provisional"]:
+                from datetime import datetime, timezone
+
+                start = datetime.fromtimestamp(result["block_timestamp"] / 1000, timezone.utc)
+                conn.execute(
+                    "UPDATE orders SET delivered_at=%s,expires_at=%s,delegation_provisional=false WHERE id=%s",
+                    (start, start + timedelta(seconds=order["duration_seconds"]), oid),
+                )
+                if order["status"] == "RECONCILING":
+                    transition(conn, order, "ACTIVE", "observer", {"txid": result["txid"]})
             elif action == "RECLAIM":
                 conn.execute("UPDATE reservations SET status='RELEASED' WHERE order_id=%s", (oid,))
                 transition(conn, order, "COMPLETED", "observer", {"txid": result["txid"]})
@@ -247,8 +264,8 @@ def apply_result(oid, action, result):
             elif order["status"] != "RECONCILING":
                 transition(conn, order, "RECONCILING", "observer", {"reason": "reclaim_failed"})
         elif result["status"] == "RECONCILING" and order["status"] not in (
-            "ACTIVE",
             "COMPLETED",
             "RECONCILING",
         ):
-            transition(conn, order, "RECONCILING", "observer")
+            if order["status"] != "ACTIVE" or (action == "DELEGATE" and order["delegation_provisional"]):
+                transition(conn, order, "RECONCILING", "observer")

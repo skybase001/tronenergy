@@ -510,3 +510,54 @@ def test_out_of_order_future_block_cannot_expire_on_time_payment(setup, monkeypa
         assert one(conn, "SELECT status FROM payment_intents")["status"] == "PAID"
         assert one(conn, "SELECT status FROM payment_transfers")["status"] == "MATCHED"
         assert one(conn, "SELECT next_block FROM payment_scan_cursors")["next_block"] == 102
+
+
+def test_latest_payment_reorg_and_reinclusion(setup, monkeypatch):
+    result = create()
+    payment = result["payment"]
+    block = {
+        "blockID": "early",
+        "block_header": {"raw_data": {"number": 100, "timestamp": int(now().timestamp() * 1000) + 1}},
+        "transactions": [
+            {
+                "txID": "tx1",
+                "ret": [{"contractRet": "SUCCESS"}],
+                "raw_data": {
+                    "contract": [
+                        {
+                            "type": "TransferContract",
+                            "parameter": {
+                                "value": {
+                                    "to_address": RECEIVER,
+                                    "owner_address": PAYER,
+                                    "amount": payment["expected_amount_sun"],
+                                }
+                            },
+                        }
+                    ]
+                },
+            }
+        ],
+    }
+
+    class Node:
+        def call(self, method):
+            assert method == "getnowblock"
+            return block
+
+    monkeypatch.setattr(payment_worker, "rpc", Node)
+    cfg = settings()
+    head = payment_worker.scan_latest(None)
+    assert payment_worker.scan_latest(head) is None
+    with transaction() as conn:
+        assert one(conn, "SELECT status FROM payment_intents")["status"] == "PAID"
+        assert one(conn, "SELECT finality FROM payment_transfers")["finality"] == "INCLUDED"
+        assert one(conn, "SELECT next_block FROM payment_scan_cursors")["next_block"] == 100
+    payment_worker.commit_block(cfg, 100, {**block, "blockID": "replacement", "transactions": []})
+    with transaction() as conn:
+        assert one(conn, "SELECT status FROM payment_intents")["status"] == "REVIEW"
+    block["block_header"]["raw_data"].update(number=101, parentHash="replacement")
+    payment_worker.commit_block(cfg, 101, block)
+    with transaction() as conn:
+        assert one(conn, "SELECT finality FROM payment_transfers")["finality"] == "SOLID"
+        assert one(conn, "SELECT status FROM payment_intents")["status"] == "PAID"

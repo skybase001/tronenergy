@@ -95,7 +95,7 @@ def _execute(order, action, cfg):
     opid = order["id"] + ":" + action
     with transaction() as conn:
         op = one(conn, "SELECT * FROM chain_operations WHERE id=%s", (opid,))
-    if op and op["status"] in ("CONFIRMED", "FAILED", "RECONCILING"):
+    if op and op["status"] in ("INCLUDED", "CONFIRMED", "FAILED", "RECONCILING"):
         return public_operation(op)
     if not cfg.broadcasting_enabled:
         raise Error("EXECUTION_DISABLED", "broadcasting is disabled", 503)
@@ -107,6 +107,13 @@ def _execute(order, action, cfg):
         raise Error("POOL_PAUSED", "pool is paused", 503)
     if not op:
         with transaction() as conn:
+            if action == "DELEGATE" and one(
+                conn,
+                """SELECT 1 FROM payment_intents
+                    WHERE order_id=%s AND review_reason='PAYMENT_REORG'""",
+                (order["id"],),
+            ):
+                raise Error("PAYMENT_REORG", "payment requires reconciliation", 503, True)
             before, pending = delegation_position(conn, order)
         if pending:
             raise Error(
@@ -116,14 +123,17 @@ def _execute(order, action, cfg):
         if before < 0 or actual != before:
             logging.getLogger(__name__).error(
                 "委托余额不一致: order_id=%s 数据库余额=%s 链上余额=%s",
-                order["id"], before, actual,
+                order["id"],
+                before,
+                actual,
             )
             raise Error("UNTRACKED_DELEGATION", "delegation balance does not match confirmed operations")
         after = before + (order["stake_sun"] if action == "DELEGATE" else -order["stake_sun"])
         if after < 0:
             logging.getLogger(__name__).error(
                 "委托余额不足: order_id=%s 数据库余额=%s",
-                order["id"], after,
+                order["id"],
+                after,
             )
             raise Error("UNTRACKED_DELEGATION", "insufficient tracked delegation to reclaim")
         if action == "DELEGATE":
@@ -218,9 +228,23 @@ def _observe(opid):
         return public_operation(op)
     if not op["txid"]:
         return public_operation(op)
-    receipt = rpc().call("gettransactioninfobyid", {"value": op["txid"]}, solid=True)
-    tx = rpc().call("gettransactionbyid", {"value": op["txid"]}, solid=True)
-    if not receipt.get("id") or not tx.get("txID"):
+    node = rpc()
+    payload = {"value": op["txid"]}
+    solid = True
+    receipt = node.call("gettransactioninfobyid", payload, solid=True)
+    if not receipt.get("id") and op["action"] == "DELEGATE":
+        solid = False
+        receipt = node.call("gettransactioninfobyid", payload)
+    if not receipt.get("id"):
+        if op["status"] == "INCLUDED":
+            head = node.call("getnowblock", solid=True)["block_header"]["raw_data"]["number"]
+            if head >= op["block_number"]:
+                with transaction() as conn:
+                    conn.execute("UPDATE chain_operations SET status='RECONCILING' WHERE id=%s", (opid,))
+                op["status"] = "RECONCILING"
+        return public_operation(op)
+    tx = node.call("gettransactionbyid", payload, solid=solid)
+    if not tx.get("txID"):
         return public_operation(op)
     if receipt["id"] != op["txid"] or tx["txID"] != op["txid"]:
         raise Error("RPC_INCONSISTENT", "receipt identity mismatch", 503)
@@ -229,9 +253,14 @@ def _observe(opid):
         return public_operation(op)
     success = all(x.get("contractRet") == "SUCCESS" for x in ret) and receipt.get("result") != "FAILED"
     status = "CONFIRMED" if success else "FAILED"
+    if not solid:
+        if not success or op["status"] == "RECONCILING":
+            return public_operation(op)
+        status = "INCLUDED"
     if success:
         order = context(op["order_id"])
-        amount = rpc().delegated(order["address"], order["receiver"], order["resource_type"])
+        args = (order["address"], order["receiver"], order["resource_type"])
+        amount = node.delegated(*args) if solid else node.delegated(*args, solid=False)
         expected = op["expected_delegated_sun"]
         if expected is None:
             # Pre-migration operations were prepared under the single-order invariant.
@@ -240,6 +269,8 @@ def _observe(opid):
                 before, _ = delegation_position(conn, order)
             expected = before + (order["stake_sun"] if op["action"] == "DELEGATE" else -order["stake_sun"])
         if amount != expected:
+            if not solid:
+                return public_operation(op)
             status = "RECONCILING"
     with transaction() as conn:
         conn.execute(

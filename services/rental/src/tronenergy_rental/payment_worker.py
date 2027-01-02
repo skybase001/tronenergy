@@ -1,4 +1,4 @@
-"""Read solidified blocks, match native TRX payments, and queue existing rental tasks."""
+"""Match included TRX payments early and reconcile them against contiguous solid blocks."""
 
 import logging
 import time
@@ -10,10 +10,10 @@ from tronenergy_domain.client import call
 from tronenergy_domain.config import settings
 from tronenergy_domain.models import Error
 from tronenergy_observability.log import configure
-from tronenergy_storage.db import one, pool, transaction
+from tronenergy_storage.db import audit, one, pool, transaction
 from tronpy.keys import to_base58check_address
 
-from .payments import PAYMENT_LOCK, expire_payments, fulfill_payment, record_transfer
+from .payments import PAYMENT_LOCK, expire_payments, fulfill_payment, match_reason, record_transfer
 
 log = logging.getLogger("payment-worker")
 
@@ -115,6 +115,61 @@ def scan_batch():
     return True
 
 
+def scan_latest(previous):
+    """Follow recent full-node blocks. The independent solid cursor covers gaps and forks."""
+    cfg = settings()
+    with transaction() as conn:
+        waiting = one(
+            conn,
+            """SELECT min(start_block) AS first FROM payment_intents
+            WHERE network=%s AND receiver_address=%s AND status='WAITING'""",
+            (cfg.network, cfg.payment_receiver_address),
+        )
+    if waiting["first"] is None:
+        return None
+    node = rpc()
+    head = node.call("getnowblock")
+    height = head["block_header"]["raw_data"]["number"]
+    block_id = head["blockID"]
+    if previous == (height, block_id):
+        return previous
+    first = waiting["first"] if previous is None else min(height, previous[0] + 1)
+    if (
+        previous
+        and height == previous[0] + 1
+        and head["block_header"]["raw_data"].get("parentHash") != previous[1]
+    ):
+        first = waiting["first"]
+    first = max(first, cfg.payment_start_block, height - cfg.payment_scan_batch_size + 1)
+    for number in range(first, height + 1):
+        block = head if number == height else node.call("getblockbynum", {"num": number})
+        if block["block_header"]["raw_data"]["number"] != number or not block.get("blockID"):
+            raise Error("PAYMENT_BLOCK_MISMATCH", "unexpected latest block", 503)
+        transfers = list(extract_transfers(block, cfg.network, cfg.payment_receiver_address))
+        if not transfers:
+            continue
+        with transaction() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (PAYMENT_LOCK,))
+            cursor = one(
+                conn,
+                """SELECT next_block FROM payment_scan_cursors
+                WHERE network=%s AND receiver_address=%s""",
+                (cfg.network, cfg.payment_receiver_address),
+            )
+            if not cursor or number < cursor["next_block"]:
+                continue
+            for transfer in transfers:
+                payment = one(
+                    conn,
+                    """SELECT * FROM payment_intents WHERE network=%s
+                    AND receiver_address=%s AND expected_amount_sun=%s AND status='WAITING'""",
+                    (cfg.network, cfg.payment_receiver_address, transfer["amount_sun"]),
+                )
+                if payment and match_reason(payment, transfer) is None:
+                    record_transfer(conn, transfer, finality="INCLUDED")
+    return height, block_id
+
+
 def commit_block(cfg, height, block):
     """Commit one block atomically. No network I/O while holding database locks."""
     started = time.perf_counter()
@@ -138,6 +193,19 @@ def commit_block(cfg, height, block):
             )
         for transfer in transfers:
             record_transfer(conn, transfer)
+        missing = conn.execute(
+            """UPDATE payment_transfers SET finality='ORPHANED'
+            WHERE network=%s AND receiver_address=%s AND block_number=%s AND finality='INCLUDED'
+            RETURNING payment_id,txid""",
+            (cfg.network, cfg.payment_receiver_address, height),
+        ).fetchall()
+        for row in missing:
+            conn.execute(
+                """UPDATE payment_intents SET review_reason='PAYMENT_REORG',
+                status=CASE WHEN status='PAID' THEN 'REVIEW' ELSE status END WHERE id=%s""",
+                (row["payment_id"],),
+            )
+            audit(conn, "payment-worker", "PAYMENT_REORG", row["payment_id"], {"txid": row["txid"]})
         expire_payments(conn, cfg.network, cfg.payment_receiver_address, block_time)
         conn.execute(
             """UPDATE payment_scan_cursors SET next_block=%s,last_block_id=%s,last_block_time=%s,updated_at=now()
@@ -185,10 +253,12 @@ def main():
         log.info("payments_disabled")
         return
     try:
+        previous_head = None
         while True:
             scanned = False
             try:
                 scanned = scan_batch()
+                previous_head = scan_latest(previous_head)
             except Exception as exc:
                 log.warning(
                     "payment_scan_retry",

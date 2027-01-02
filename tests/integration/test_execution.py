@@ -349,3 +349,48 @@ def test_concurrent_same_pair_only_builds_one_transaction(database, monkeypatch)
     assert results.count("PENDING") == 1
     assert any(r in ("POOL_BUSY", "DELEGATION_BUSY") for r in results)
     assert node.builds == 1
+
+
+def test_included_delegation_activates_once_and_recovers_after_fork(database, monkeypatch):
+    from tronenergy_rental.service import apply_result
+
+    seed()
+    with transaction() as conn:
+        conn.execute("""INSERT INTO chain_operations(id,order_id,action,txid,expected_delegated_sun)
+                        VALUES ('o:DELEGATE','o','DELEGATE','tx',2000000)""")
+
+    class HeadNode:
+        visible = True
+        solid = False
+
+        def call(self, method, payload=None, solid=False):
+            if method == "getnowblock":
+                return {"block_header": {"raw_data": {"number": 100}}}
+            if not self.visible or (solid and not self.solid):
+                return {}
+            if method == "gettransactioninfobyid":
+                return {"id": "tx", "blockNumber": 100, "blockTimeStamp": 100000}
+            return {"txID": "tx", "ret": [{"contractRet": "SUCCESS"}]}
+
+        def delegated(self, *args, solid=True):
+            assert solid == self.solid
+            return 2000000
+
+    node = HeadNode()
+    monkeypatch.setattr(execution, "rpc", lambda: node)
+
+    def observe():
+        result = execution.observe("o:DELEGATE")
+        apply_result("o", "DELEGATE", result)
+        return result["status"]
+
+    assert observe() == observe() == "INCLUDED"
+    with transaction() as conn:
+        assert one(conn, "SELECT status FROM orders")["status"] == "ACTIVE"
+        assert one(conn, "SELECT count(*) AS n FROM order_events WHERE type='ACTIVE'")["n"] == 1
+    node.visible = False
+    assert observe() == "RECONCILING"
+    node.visible = node.solid = True
+    assert observe() == "CONFIRMED"
+    with transaction() as conn:
+        assert one(conn, "SELECT status FROM orders")["status"] == "ACTIVE"

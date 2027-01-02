@@ -73,11 +73,11 @@ class RPC:
         )
         return int(data.get("max_size", 0))
 
-    def delegated(self, owner, receiver, resource):
+    def delegated(self, owner, receiver, resource, solid=True):
         data = self.call(
             "getdelegatedresourcev2",
             {"fromAddress": owner, "toAddress": receiver, "visible": True},
-            solid=True,
+            solid=solid,
         )
         field = "frozen_balance_for_energy" if resource == "ENERGY" else "frozen_balance_for_bandwidth"
         return sum(int(row.get(field, 0)) for row in data.get("delegatedResource", []))

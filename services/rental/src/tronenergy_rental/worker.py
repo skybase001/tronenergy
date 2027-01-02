@@ -60,7 +60,7 @@ def tick(owner):
             if not isinstance(exc, Error) or exc.status != 404:
                 raise
             result = {"status": "NOT_CREATED"}
-        if result["status"] not in ("CONFIRMED", "FAILED", "RECONCILING"):
+        if result["status"] not in ("INCLUDED", "CONFIRMED", "FAILED", "RECONCILING"):
             result = call(
                 cfg.chain_url, "POST", "/internal/execute/" + task["order_id"] + "/" + task["action"]
             )
@@ -79,7 +79,7 @@ def tick(owner):
             extra={"order_id": task["order_id"], "error_type": type(exc).__name__, "error_code": code},
         )
         # Waiting for another order is normal scheduling, not a failed transaction attempt.
-        if code in ("DELEGATION_BUSY", "POOL_BUSY"):
+        if code in ("DELEGATION_BUSY", "POOL_BUSY", "PAYMENT_REORG"):
             with transaction() as conn:
                 conn.execute(
                     """UPDATE outbox_tasks SET status='PENDING',last_error=%s,

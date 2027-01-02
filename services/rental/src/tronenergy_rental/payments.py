@@ -107,13 +107,13 @@ def match_reason(payment, transfer):
     return None
 
 
-def record_transfer(conn, transfer):
-    """Caller holds PAYMENT_LOCK; only solidified successful native TRX reaches here."""
+def record_transfer(conn, transfer, finality="SOLID"):
+    """Caller holds PAYMENT_LOCK; only successful native TRX reaches here."""
     inserted = one(
         conn,
         """INSERT INTO payment_transfers
-        (network,txid,event_index,block_number,block_time,payer_address,receiver_address,amount_sun,status)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'REVIEW') ON CONFLICT DO NOTHING RETURNING txid""",
+        (network,txid,event_index,block_number,block_time,payer_address,receiver_address,amount_sun,status,finality)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'REVIEW',%s) ON CONFLICT DO NOTHING RETURNING txid""",
         tuple(
             transfer[k]
             for k in (
@@ -126,9 +126,30 @@ def record_transfer(conn, transfer):
                 "receiver_address",
                 "amount_sun",
             )
-        ),
+        )
+        + (finality,),
     )
     if not inserted:
+        if finality == "SOLID":
+            recovered = one(
+                conn,
+                """UPDATE payment_transfers SET finality='SOLID',block_number=%s,block_time=%s
+                WHERE network=%s AND txid=%s AND event_index=%s AND finality<>'SOLID' RETURNING payment_id""",
+                (
+                    transfer["block_number"],
+                    transfer["block_time"],
+                    transfer["network"],
+                    transfer["txid"],
+                    transfer["event_index"],
+                ),
+            )
+            if recovered:
+                conn.execute(
+                    """UPDATE payment_intents SET review_reason=NULL,
+                    status=CASE WHEN status='REVIEW' THEN 'PAID' ELSE status END
+                    WHERE id=%s AND review_reason='PAYMENT_REORG'""",
+                    (recovered["payment_id"],),
+                )
         return
     payment = one(
         conn,
@@ -172,7 +193,13 @@ def record_transfer(conn, transfer):
         "UPDATE orders SET settlement_reference=%s,version=version+1 WHERE id=%s",
         (transfer["txid"], order["id"]),
     )
-    audit(conn, "payment-worker", "PAYMENT_CONFIRMED", order["id"], {"txid": transfer["txid"]})
+    audit(
+        conn,
+        "payment-worker",
+        "PAYMENT_CONFIRMED" if finality == "SOLID" else "PAYMENT_INCLUDED",
+        order["id"],
+        {"txid": transfer["txid"]},
+    )
 
 
 def review_order(conn, order, payment, reason):
