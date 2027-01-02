@@ -98,7 +98,8 @@ def test_serial(tmp_path, monkeypatch, failure):
         assert len((tmp_path / "batch.csv").read_text().splitlines()) == 3
 
 
-def test_simulated_resume(tmp_path, monkeypatch):
+@pytest.mark.parametrize("distinct", [False, True])
+def test_simulated_resume(tmp_path, monkeypatch, distinct):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -110,11 +111,14 @@ def test_simulated_resume(tmp_path, monkeypatch):
     monkeypatch.setenv("TE_DATABASE_URL", "test")
     monkeypatch.setenv("TE_TG_BOT_ID", "1")
     cfg = {"receiver": PrivateKey.random().public_key.to_base58check_address()}
-    args = SimpleNamespace(auto_register=True, users=200, orders_per_user=2)
+    users = 2 if distinct else 200
+    if distinct:
+        cfg = {"receivers": [PrivateKey.random().public_key.to_base58check_address() for _ in range(users)]}
+    args = SimpleNamespace(auto_register=True, users=users, orders_per_user=2)
     assert runner.configure(cfg, args) == {}
-    assert cfg["orders"] == 400
+    assert cfg["orders"] == users * 2
     state = runner.simulated_batch(cfg)
-    assert len({u["user_id"] for u in state["users"]}) == 200
+    assert len({u["user_id"] for u in state["users"]}) == users
     path = tmp_path / "state.json"
     runner.save(path, state)
     monkeypatch.setattr(config, "settings", lambda: SimpleNamespace(network="nile"))
@@ -136,7 +140,8 @@ def test_simulated_resume(tmp_path, monkeypatch):
         runner.register_targets(state, path, {})
     keys = {}
     targets = runner.register_targets(json.loads(path.read_text()), path, keys)
-    assert len(registry) == len(keys) == len(targets) == 200
+    assert len(registry) == len(keys) == len(targets) == users
+    assert [address for _, address in targets] == (cfg["receivers"] if distinct else [cfg["receiver"]] * users)
     assert "private-key-" not in path.read_text()
     monkeypatch.setattr(repository, "register", Mock(side_effect=AssertionError))
     assert runner.register_targets(json.loads(path.read_text()), path, {}) == targets

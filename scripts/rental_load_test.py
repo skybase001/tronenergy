@@ -398,7 +398,16 @@ def configure(cfg, args):
     )
     require(os.getenv("TE_DATABASE_URL"), "Set TE_DATABASE_URL for the writable Nile test database")
     require("targets" not in cfg and "orders" not in cfg, "Replace targets and orders with receiver")
-    require(is_base58check_address(cfg["receiver"]), "Invalid receiver")
+    require(("receiver" in cfg) != ("receivers" in cfg), "Set exactly one of receiver or receivers")
+    if "receivers" in cfg:
+        receivers = cfg["receivers"]
+        require(isinstance(receivers, list) and len(receivers) == args.users,
+                "Set one receiver per user in receivers")
+        require(all(isinstance(address, str) and is_base58check_address(address) for address in receivers),
+                "Invalid address in receivers")
+        require(len(set(receivers)) == len(receivers), "Duplicate address in receivers")
+    else:
+        require(is_base58check_address(cfg["receiver"]), "Invalid receiver")
     cfg.update(
         users=args.users, orders_per_user=args.orders_per_user, orders=args.users * args.orders_per_user
     )
@@ -430,7 +439,8 @@ def register_targets(state, path, keys):
     os.environ["TE_TG_BOT_ID"] = str(bot)
     require(repository.settings().bot_id == bot, "Unexpected bot settings")
     targets = []
-    for user in state["users"]:
+    cfg = state["config"]
+    for index, user in enumerate(state["users"]):
         uid = user["user_id"]
         require(1 << 60 <= uid < 1 << 61, "Invalid simulated user")
         if "tenant_id" not in user:
@@ -450,7 +460,8 @@ def register_targets(state, path, keys):
             )
         require(customer and customer["api_key"], "Missing active test binding. Check batch database")
         keys[tenant] = customer["api_key"]
-        targets.append((tenant, state["config"]["receiver"]))
+        receiver = cfg["receivers"][index] if "receivers" in cfg else cfg["receiver"]
+        targets.append((tenant, receiver))
     require(len(keys) == state["config"]["users"], "Unexpected tenant count")
     print("Simulated Telegram tenants:", len(keys), flush=True)
     return targets
