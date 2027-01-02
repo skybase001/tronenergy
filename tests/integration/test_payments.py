@@ -166,6 +166,48 @@ def test_paid_capacity_loss_requires_manual_review(setup):
         assert one(conn, "SELECT count(*) AS n FROM outbox_tasks")["n"] == 0
 
 
+@pytest.mark.parametrize(
+    "reservation,reason",
+    [
+        ("HELD", "INSUFFICIENT_CAPACITY"),
+        ("RELEASED", "RESERVATION_NOT_HELD"),
+        (None, "RESERVATION_MISSING"),
+    ],
+)
+def test_review_diagnostic_before_release(setup, caplog, reservation, reason):
+    import json
+
+    from tronenergy_observability.log import JsonFormatter
+
+    other = create()
+    record(transfer(other["payment"]))
+    with transaction() as conn:
+        payments.fulfill_payment(conn, other["order_id"], snapshots())
+        conn.execute(
+            """INSERT INTO chain_operations(id,order_id,action,txid,status)
+                        VALUES ('op',%s,'DELEGATE','pending-tx','PENDING')""",
+            (other["order_id"],),
+        )
+    result = create()
+    record(transfer(result["payment"], txid="tx2"))
+    snaps = snapshots(2_000_000)
+    with transaction() as conn:
+        if reservation is None:
+            conn.execute("DELETE FROM reservations WHERE order_id=%s", (result["order_id"],))
+        else:
+            conn.execute(
+                "UPDATE reservations SET status=%s WHERE order_id=%s", (reservation, result["order_id"])
+            )
+        payments.fulfill_payment(conn, result["order_id"], snaps)
+    (entry,) = [r for r in caplog.records if r.msg == "payment_capacity_review"]
+    data = json.loads(JsonFormatter().format(entry))
+    assert data["reservation_status"] == reservation
+    assert data["error_reason"] == reason
+    assert data["shortfall_sun"] == (2_000_000 if reservation == "HELD" else 0)
+    assert data["candidate_stake_sun"] == 2_000_000
+    assert data["candidate_delegations"][0]["txid"] == "pending-tx"
+
+
 def test_idempotent_payment_creation(setup):
     snaps = snapshots()
     data = OrderInput(quote_id="q", receiver_address=RECEIVER, payer_address=PAYER)

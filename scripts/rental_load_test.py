@@ -48,12 +48,21 @@ def save(path, data):
             os.close(fd)
 
 
-def request(client, key, route, token=None, body=None):
+class RequestFailed(RuntimeError):
+    def __init__(self, route, status, code, attempt):
+        super().__init__(f"{route} HTTP {status} {code}")
+        self.status = status
+        self.code = code
+        self.attempt = attempt
+
+
+def request(client, key, route, token=None, body=None, *, retry_attempt=None):
     headers = {"X-API-Key": key}
     if token:
         headers["Idempotency-Key"] = token
     op = "quote" if route == "quotes" else "create_order" if route == "orders" else "get_order"
-    for attempt, delay in enumerate((2, 5, 15, 0), 1):
+    delays = (2, 5, 15, 0) if retry_attempt is None else (0,)
+    for attempt, delay in enumerate(delays, retry_attempt or 1):
         try:
             with metrics.measure(op, attempt, route.partition("/")[2]) as info:
                 r = client.request("POST" if token else "GET", route, headers=headers, json=body)
@@ -78,7 +87,7 @@ def request(client, key, route, token=None, body=None):
             code = r.json().get("code") or r.json().get("error", {}).get("code")
         except (ValueError, AttributeError):
             code = None
-        raise RuntimeError(f"{route} HTTP {r.status_code} {code}")
+        raise RequestFailed(route, r.status_code, code, attempt)
     return data
 
 
@@ -87,10 +96,24 @@ def issue(client, key, cfg, row, checkpoint, quote_only=False):
     if "quote_id" not in row:
         q = request(client, key, "quotes", token + "-q", cfg["quote"])
         row.update(quote_id=q["quote_id"], price=q["price_sun"])
+        if q.get("expires_at"):
+            row["quote_expires_at"] = q["expires_at"]
         checkpoint()
     if not quote_only and "order_id" not in row:
         body = dict(quote_id=row["quote_id"], receiver_address=row["receiver"], payer_address=cfg["payer"])
-        row["order_id"] = request(client, key, "orders", token, body)["order_id"]
+        try:
+            order = request(client, key, "orders", token, body)
+        except RequestFailed as exc:
+            if exc.status != 409 or exc.code != "INSUFFICIENT_CAPACITY" or not row.get("quote_expires_at"):
+                raise
+            expires_at = datetime.fromisoformat(row["quote_expires_at"]).timestamp()
+            if time.time() + 6 >= expires_at:
+                raise
+            time.sleep(6)
+            if time.time() >= expires_at:
+                raise
+            order = request(client, key, "orders", token, body, retry_attempt=exc.attempt + 1)
+        row["order_id"] = order["order_id"]
         checkpoint()
 
 

@@ -1,5 +1,6 @@
 """TRX payment intents and matching. No private keys, signatures or broadcasts."""
 
+import logging
 import secrets
 from datetime import timedelta
 
@@ -256,6 +257,45 @@ def fulfill_payment(conn, oid, snapshots):
     held = unreflected_held(conn, snap, order["resource_type"])
     own = one(conn, "SELECT * FROM reservations WHERE order_id=%s", (oid,))
     if not own or own["status"] != "HELD" or snap["max_delegatable_sun"] < held:
+        reason = "INSUFFICIENT_CAPACITY"
+        if not own:
+            reason = "RESERVATION_MISSING"
+        elif own["status"] != "HELD":
+            reason = "RESERVATION_NOT_HELD"
+        reflected = snap.get("reflected_order_ids", [])
+        # Local operation state at review time can advance after the RPC snapshot.
+        candidates = conn.execute(
+            """SELECT r.order_id, r.stake_sun, c.txid, c.status
+               FROM reservations r JOIN chain_operations c ON c.order_id=r.order_id AND c.action='DELEGATE'
+               WHERE r.pool_id=%s AND r.resource_type=%s AND r.status='HELD'
+               AND NOT (r.order_id=ANY(%s::text[])) AND c.txid IS NOT NULL
+               AND c.status IN ('BROADCASTING','PENDING','INCLUDED','CONFIRMED')
+               ORDER BY r.order_id""",
+            (pool["id"], order["resource_type"], reflected),
+        ).fetchall()
+        version_field = "capacity_version" if "capacity_version" in snap else "version"
+        logging.getLogger("payment-worker").warning(
+            "payment_capacity_review",
+            extra={
+                "order_id": oid,
+                "pool_id": pool["id"],
+                "resource_type": order["resource_type"],
+                "error_code": "CAPACITY_CHANGED",
+                "error_reason": reason,
+                "reservation_status": own["status"] if own else None,
+                "required_sun": order["stake_sun"],
+                "max_delegatable_sun": snap["max_delegatable_sun"],
+                "held_sun": int(held),
+                "shortfall_sun": max(0, int(held) - snap["max_delegatable_sun"]),
+                "block_number": snap.get("block_number"),
+                "snapshot_observed_at": snap["observed_at"].isoformat(),
+                "snapshot_version": snap[version_field],
+                "current_version": pool[version_field],
+                "reflected_order_ids": reflected,
+                "candidate_stake_sun": sum(r["stake_sun"] for r in candidates),
+                "candidate_delegations": candidates,
+            },
+        )
         review_order(conn, order, payment, "CAPACITY_CHANGED")
         return
     conn.execute(

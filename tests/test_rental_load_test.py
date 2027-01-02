@@ -366,3 +366,45 @@ def test_sweep_preview_and_resume(tmp_path, monkeypatch):
     ledger = json.loads((tmp_path / "sweep.json").read_text())
     assert ledger["confirmed_sun"] == 1500000
     assert ledger["wallets"][state["users"][1]["payer"]]["status"] == "skipped"
+
+
+@pytest.mark.parametrize("code,ttl,last_status,expected", [
+    ("INSUFFICIENT_CAPACITY", 60, 202, [409, 202]),
+    ("INSUFFICIENT_CAPACITY", 60, 409, [409, 409]),
+    ("INSUFFICIENT_CAPACITY", 3, 202, [409]),
+    ("CAPACITY_VERSION_CONFLICT", 60, 202, [409]),
+])
+def test_capacity_retry(tmp_path, monkeypatch, code, ttl, last_status, expected):
+    import csv
+
+    sleep = Mock()
+    monkeypatch.setattr(runner.time, "sleep", sleep)
+    row = {"idempotency_key": "test-key", "receiver": "receiver"}
+    cfg = {"payer": "payer", "quote": {}, "orders": 1}
+    calls = []
+
+    def respond(req):
+        if req.url.path == "/quotes":
+            return httpx.Response(200, json={"quote_id": "q", "price_sun": 10,
+                                  "expires_at": (datetime.now(UTC) + timedelta(seconds=ttl)).isoformat()})
+        calls.append((req.headers["Idempotency-Key"], req.content))
+        status = 409 if len(calls) == 1 else last_status
+        return httpx.Response(status, json={"code": code} if status == 409 else {"order_id": "ok"})
+
+    with httpx.Client(base_url="https://test/", transport=httpx.MockTransport(respond)) as client:
+        with runner.metrics.recording(tmp_path, {"config": cfg, "rows": [row]}):
+            if expected[-1] == 202:
+                runner.issue(client, "key", cfg, row, lambda: None)
+                assert row["order_id"] == "ok"
+            else:
+                with pytest.raises(RuntimeError, match=code):
+                    runner.issue(client, "key", cfg, row, lambda: None)
+    if len(expected) == 2:
+        sleep.assert_called_once_with(6)
+        assert calls[0] == calls[1]
+    else:
+        sleep.assert_not_called()
+    with (tmp_path / "latency.csv").open() as f:
+        samples = [r for r in csv.DictReader(f) if r["operation"] == "create_order"]
+    assert [int(r["result"]) for r in samples] == expected
+    assert [int(r["attempt"]) for r in samples] == list(range(1, len(expected) + 1))
